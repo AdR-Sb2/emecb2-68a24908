@@ -305,7 +305,7 @@ function EscalaPage() {
     const col = colaboradores.find((c) => c.id === colId);
     if (!col) return;
     const atual = gridStatus[colId]?.[data] || "FOLGA";
-    const novoStatus = atual === "TRABALHA" ? "FOLGA" : "TRABALHA";
+    const novoStatus: EscalaDia["status"] = atual === "TRABALHA" ? "FOLGA" : "TRABALHA";
     const existente = escalaDias.find((ed) => ed.colaborador_id === colId && ed.data === data);
 
     if (existente) {
@@ -325,28 +325,34 @@ function EscalaPage() {
     } else {
       const { data: insertResult, error } = await supabase
         .from("escala_dias")
-        .insert({
-          colaborador_id: colId,
-          data: data,
-          status: novoStatus,
-          editado_manual: true,
-        })
+        .upsert(
+          {
+            colaborador_id: colId,
+            data,
+            status: novoStatus,
+            editado_manual: true,
+          },
+          { onConflict: "colaborador_id,data" },
+        )
         .select("id")
         .single();
       if (error || !insertResult) {
         toast.error("Erro ao salvar: " + (error?.message || ""));
         return;
       }
-      setEscalaDias((prev) => [
-        ...prev,
-        {
+      setEscalaDias((prev) => {
+        const existente = prev.some((ed) => ed.colaborador_id === colId && ed.data === data);
+        const diaAtualizado = {
           id: insertResult.id,
           colaborador_id: colId,
           data,
           status: novoStatus,
           editado_manual: true,
-        },
-      ]);
+        };
+        return existente
+          ? prev.map((ed) => (ed.colaborador_id === colId && ed.data === data ? diaAtualizado : ed))
+          : [...prev, diaAtualizado];
+      });
     }
     toast.success(
       `${col.colaborador}: ${novoStatus} em ${formatDateHeader(new Date(data + "T12:00:00"))}`,
