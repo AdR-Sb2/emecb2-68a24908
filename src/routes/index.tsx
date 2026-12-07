@@ -78,7 +78,13 @@ function Index() {
   const [busca, setBusca] = useState("");
   const [buscaRemota, setBuscaRemota] = useState("");
   const [resultadosRemotos, setResultadosRemotos] = useState<
-    { tipo: "O.S." | "Equipamento"; titulo: string; detalhe: string; destino: string }[]
+    {
+      tipo: "O.S." | "Equipamento" | "Elevatória";
+      titulo: string;
+      detalhe: string;
+      destino: string;
+      params?: Record<string, string>;
+    }[]
   >([]);
   const [erroBuscaRemota, setErroBuscaRemota] = useState(false);
   const [carregandoBuscaRemota, setCarregandoBuscaRemota] = useState(false);
@@ -87,6 +93,7 @@ function Index() {
   const updateOpenOsCount = useCallback((count: number | null) => setOpenOsCount(count), []);
   const canViewRecords = temPermissao(permissoes, "registros", "visualizar");
   const canViewEquipment = temPermissao(permissoes, "estoque", "equipamentos_ver");
+  const canViewElevatoria = paineis.some((p) => p.chave === "ficha_elevatoria");
 
   useEffect(() => {
     setOpenSidebarGroup(getActiveHubGroup(location.pathname));
@@ -133,10 +140,19 @@ function Index() {
             .or(`tag.ilike.%${term}%,descricao.ilike.%${term}%`)
             .limit(5)
         : Promise.resolve({ data: [], error: null }),
+      canViewElevatoria
+        ? supabase
+            .from("elevatorias")
+            .select("id,nome,planta,endereco,municipio,bairro,grupo")
+            .or(
+              `nome.ilike.%${term}%,planta.ilike.%${term}%,endereco.ilike.%${term}%,municipio.ilike.%${term}%,bairro.ilike.%${term}%,grupo.ilike.%${term}%`,
+            )
+            .limit(6)
+        : Promise.resolve({ data: [], error: null }),
     ])
-      .then(([osRes, equipamentoRes]) => {
+      .then(([osRes, equipamentoRes, elevRes]) => {
         if (!active) return;
-        setErroBuscaRemota(!!osRes.error || !!equipamentoRes.error);
+        setErroBuscaRemota(!!osRes.error || !!equipamentoRes.error || !!elevRes.error);
         setResultadosRemotos([
           ...(osRes.data || []).map((row) => ({
             tipo: "O.S." as const,
@@ -149,6 +165,15 @@ function Index() {
             titulo: row.tag,
             detalhe: row.descricao,
             destino: "/estoque",
+          })),
+          ...(elevRes.data || []).map((row) => ({
+            tipo: "Elevatória" as const,
+            titulo: row.nome || row.planta || `Elevatória ${row.id}`,
+            detalhe:
+              [row.planta, row.endereco, row.bairro, row.municipio].filter(Boolean).join(" · ") ||
+              "Ficha da elevatória",
+            destino: "/elevatorias/$id",
+            params: { id: String(row.id) },
           })),
         ]);
         setCarregandoBuscaRemota(false);
@@ -163,7 +188,7 @@ function Index() {
     return () => {
       active = false;
     };
-  }, [buscaRemota, canViewEquipment, canViewRecords]);
+  }, [buscaRemota, canViewEquipment, canViewRecords, canViewElevatoria]);
 
   useEffect(() => {
     if (loading) return;
@@ -190,11 +215,7 @@ function Index() {
           .select("link_publico_token,backlog_link_publico_token")
           .eq("id", 1)
           .maybeSingle(),
-        supabase
-          .from("elevatorias_config")
-          .select("link_publico_token")
-          .eq("id", 1)
-          .maybeSingle(),
+        supabase.from("elevatorias_config").select("link_publico_token").eq("id", 1).maybeSingle(),
         supabase
           .from("cronograma_projetos")
           .select("id,nome,link_publico_token")
@@ -486,7 +507,9 @@ function Index() {
     }`;
     const content = (
       <>
-        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${isActive ? "text-cyan-200" : "text-cyan-200"}`} />
+        <Icon
+          className={`mt-0.5 h-4 w-4 shrink-0 ${isActive ? "text-cyan-200" : "text-cyan-200"}`}
+        />
         <span className="hidden min-w-0 flex-1 whitespace-normal break-words lg:block">
           {label}
         </span>
@@ -536,17 +559,12 @@ function Index() {
   };
 
   const sidebarPrimaryGroups = getVisibleHubSidebarGroups(
-    ferramentasVisiveis
-      .filter((tool) => !tool.key.startsWith("public-"))
-      .map((tool) => tool.key),
+    ferramentasVisiveis.filter((tool) => !tool.key.startsWith("public-")).map((tool) => tool.key),
   );
   const sidebarPublicItems = ferramentasVisiveis.filter((tool) => tool.key.startsWith("public-"));
   const activeSidebarGroup = getActiveHubGroup(location.pathname);
 
-  const handleSidebarGroupKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    groupId: string,
-  ) => {
+  const handleSidebarGroupKeyDown = (event: KeyboardEvent<HTMLButtonElement>, groupId: string) => {
     const triggers = Array.from(
       document.querySelectorAll<HTMLButtonElement>("[data-hub-group-trigger]"),
     );
@@ -580,24 +598,49 @@ function Index() {
     const cardClass =
       "group relative isolate flex min-h-[132px] items-center gap-4 overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-5 text-left shadow-[0_5px_18px_-12px_rgba(15,45,85,0.25)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-[0_14px_28px_-14px_rgba(15,45,85,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245b8f] dark:border-slate-700 dark:bg-slate-900";
     const categoryImages: Record<string, string> = {
-      operacao: "https://images.unsplash.com/photo-1516937941344-00b4e0337589?auto=format&fit=crop&w=900&q=85",
-      planejamento: "https://images.unsplash.com/photo-1581092160562-40aa08e78837?auto=format&fit=crop&w=900&q=85",
-      ativos: "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?auto=format&fit=crop&w=900&q=85",
-      documentacao: "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=900&q=85",
-      analises: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=900&q=85",
-      relatorios: "https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=900&q=85",
+      operacao:
+        "https://images.unsplash.com/photo-1516937941344-00b4e0337589?auto=format&fit=crop&w=900&q=85",
+      planejamento:
+        "https://images.unsplash.com/photo-1581092160562-40aa08e78837?auto=format&fit=crop&w=900&q=85",
+      ativos:
+        "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?auto=format&fit=crop&w=900&q=85",
+      documentacao:
+        "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=900&q=85",
+      analises:
+        "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=900&q=85",
+      relatorios:
+        "https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=900&q=85",
     };
     const content = (
       <>
-        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 z-0 w-[48%] bg-cover bg-center opacity-90 transition-transform duration-500 group-hover:scale-105" style={{ backgroundImage: `url("${categoryImages[category.id] || categoryImages.operacao}")` }} />
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 bg-gradient-to-r from-white via-white/95 via-55% to-white/15 dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-900/25" />
-        <span className={`relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ring-1 ring-black/[0.03] ${category.color}`}>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 z-0 w-[48%] bg-cover bg-center opacity-90 transition-transform duration-500 group-hover:scale-105"
+          style={{
+            backgroundImage: `url("${categoryImages[category.id] || categoryImages.operacao}")`,
+          }}
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-gradient-to-r from-white via-white/95 via-55% to-white/15 dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-900/25"
+        />
+        <span
+          className={`relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ring-1 ring-black/[0.03] ${category.color}`}
+        >
           <Icon className="h-5 w-5" />
         </span>
         <span className="relative z-10 min-w-0 flex-1">
-          <span className="block text-base font-bold text-[#102f5c] dark:text-white">{category.nome}</span>
-          <span className="mt-1 block text-sm leading-5 text-slate-600 dark:text-slate-300">{category.descricao}</span>
-          <span className="mt-2 block text-xs font-semibold text-[#45658e] dark:text-blue-300">{categoryTools.length > 1 ? `${categoryTools.length} ferramentas disponíveis · clique para escolher` : `Começar por: ${firstTool.nome}`}</span>
+          <span className="block text-base font-bold text-[#102f5c] dark:text-white">
+            {category.nome}
+          </span>
+          <span className="mt-1 block text-sm leading-5 text-slate-600 dark:text-slate-300">
+            {category.descricao}
+          </span>
+          <span className="mt-2 block text-xs font-semibold text-[#45658e] dark:text-blue-300">
+            {categoryTools.length > 1
+              ? `${categoryTools.length} ferramentas disponíveis · clique para escolher`
+              : `Começar por: ${firstTool.nome}`}
+          </span>
         </span>
         <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/90 text-[#1768c4] shadow-sm ring-1 ring-blue-100 transition group-hover:translate-x-1 dark:bg-slate-800">
           <ArrowRight className="h-4 w-4" />
@@ -639,7 +682,10 @@ function Index() {
   };
 
   return (
-    <div id="hub-top" className="min-h-screen bg-[#f4f7fc] text-[#0b2b55] dark:bg-slate-950 dark:text-slate-100">
+    <div
+      id="hub-top"
+      className="min-h-screen bg-[#f4f7fc] text-[#0b2b55] dark:bg-slate-950 dark:text-slate-100"
+    >
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[68px] flex-col bg-gradient-to-b from-[#082b55] via-[#06264d] to-[#041b3a] px-2 py-3 text-white shadow-[8px_0_30px_-20px_rgba(3,20,45,0.65)] sm:flex lg:w-64 lg:px-3 lg:py-4">
         <div className="mb-4 flex shrink-0 items-center justify-center lg:mb-5 lg:justify-start">
           <img
@@ -650,7 +696,10 @@ function Index() {
           />
         </div>
 
-        <nav aria-label="Navegação principal" className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pr-1">
+        <nav
+          aria-label="Navegação principal"
+          className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pr-1"
+        >
           <Link
             to="/"
             title="Início"
@@ -663,7 +712,8 @@ function Index() {
 
           {sidebarPrimaryGroups.map((group) => {
             const expanded = openSidebarGroup === group.id;
-            const groupIcon = categorias.find((category) => category.id === group.id)?.icon || Activity;
+            const groupIcon =
+              categorias.find((category) => category.id === group.id)?.icon || Activity;
             const items = group.items
               .map((item) => ferramentasVisiveis.find((tool) => tool.key === item.key))
               .filter((tool): tool is (typeof ferramentas)[number] => !!tool);
@@ -685,7 +735,9 @@ function Index() {
                   aria-label={`${group.label}, grupo de navegação, ${items.length} itens`}
                   aria-expanded={expanded}
                   aria-controls={`hub-sidebar-group-${group.id}`}
-                  onClick={() => setOpenSidebarGroup((current) => current === group.id ? null : group.id)}
+                  onClick={() =>
+                    setOpenSidebarGroup((current) => (current === group.id ? null : group.id))
+                  }
                   onKeyDown={(event) => handleSidebarGroupKeyDown(event, group.id)}
                   className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#06264d] ${
                     activeSidebarGroup === group.id
@@ -693,9 +745,17 @@ function Index() {
                       : "text-blue-100 hover:bg-white/10 hover:text-white"
                   }`}
                 >
-                  <GroupIcon className="h-4 w-4 shrink-0 text-cyan-200 lg:hidden" aria-hidden="true" />
-                  <span className="hidden min-w-0 flex-1 whitespace-normal lg:block">{group.label}</span>
-                  <ChevronDown className={`ml-auto hidden h-4 w-4 shrink-0 transition-transform lg:block ${expanded ? "rotate-180" : ""}`} aria-hidden="true" />
+                  <GroupIcon
+                    className="h-4 w-4 shrink-0 text-cyan-200 lg:hidden"
+                    aria-hidden="true"
+                  />
+                  <span className="hidden min-w-0 flex-1 whitespace-normal lg:block">
+                    {group.label}
+                  </span>
+                  <ChevronDown
+                    className={`ml-auto hidden h-4 w-4 shrink-0 transition-transform lg:block ${expanded ? "rotate-180" : ""}`}
+                    aria-hidden="true"
+                  />
                 </button>
                 {expanded && (
                   <div
@@ -719,19 +779,13 @@ function Index() {
               <h2
                 id="hub-sidebar-public-links-heading"
                 className={`mb-1.5 flex items-center gap-2 px-2.5 text-[11px] font-bold uppercase tracking-wider ${
-                  activeSidebarGroup === HUB_PUBLIC_LINKS_GROUP.id
-                    ? "text-white"
-                    : "text-cyan-100"
+                  activeSidebarGroup === HUB_PUBLIC_LINKS_GROUP.id ? "text-white" : "text-cyan-100"
                 }`}
               >
                 <Globe2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="hidden lg:inline">{HUB_PUBLIC_LINKS_GROUP.label}</span>
               </h2>
-              <div
-                role="group"
-                aria-label={HUB_PUBLIC_LINKS_GROUP.label}
-                className="space-y-0.5"
-              >
+              <div role="group" aria-label={HUB_PUBLIC_LINKS_GROUP.label} className="space-y-0.5">
                 {sidebarPublicItems.map(renderTool)}
               </div>
             </section>
@@ -802,8 +856,8 @@ function Index() {
                   type="search"
                   value={busca}
                   onChange={(event) => setBusca(event.target.value)}
-                  placeholder="Buscar ferramenta, O.S. ou equipamento..."
-                  aria-label="Buscar ferramenta, O.S. ou equipamento"
+                  placeholder="Buscar ferramenta, O.S., equipamento ou elevatória..."
+                  aria-label="Buscar ferramenta, O.S., equipamento ou elevatória"
                   className="w-full bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400 dark:text-white"
                 />
               </label>
@@ -841,12 +895,12 @@ function Index() {
                   })}
                   {carregandoBuscaRemota && (
                     <p className="px-3 py-2 text-xs text-slate-500">
-                      Buscando O.S. e equipamentos…
+                      Buscando O.S., equipamentos e elevatórias…
                     </p>
                   )}
                   {erroBuscaRemota && (
                     <p className="px-3 py-2 text-xs text-red-600">
-                      Não foi possível consultar O.S. e equipamentos.
+                      Não foi possível consultar O.S., equipamentos e elevatórias.
                     </p>
                   )}
                   {!carregandoBuscaRemota &&
@@ -854,6 +908,7 @@ function Index() {
                       <Link
                         key={`${result.tipo}-${result.titulo}-${index}`}
                         to={result.destino}
+                        params={result.params}
                         onClick={() => setBusca("")}
                         className="flex items-start gap-2 rounded-lg px-3 py-2 hover:bg-blue-50 dark:hover:bg-slate-800"
                       >
@@ -875,7 +930,7 @@ function Index() {
                     ferramentasVisiveis.length === 0 &&
                     resultadosRemotos.length === 0 && (
                       <p className="px-3 py-2 text-xs text-slate-500">
-                        Nenhuma ferramenta, O.S. ou equipamento encontrado.
+                        Nenhuma ferramenta, O.S., equipamento ou elevatória encontrado.
                       </p>
                     )}
                 </div>
@@ -918,7 +973,12 @@ function Index() {
         <main className="relative mx-auto flex w-full max-w-none flex-1 flex-col overflow-hidden px-3 pb-24 pt-4 sm:px-7 sm:pb-7 sm:pt-7 lg:px-8 lg:pt-7">
           <div className="pointer-events-none absolute bottom-0 right-0 h-56 w-[70%] rounded-tl-[100%] bg-gradient-to-tl from-[#dceaff] via-[#eaf2ff]/70 to-transparent dark:from-blue-950/30 dark:via-transparent" />
           <section className="relative mb-5 flex min-h-[180px] items-center overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#062955] via-[#0b4b91] to-[#087eb2] px-4 py-5 text-white shadow-[0_18px_38px_-18px_rgba(0,45,116,0.72)] sm:mb-6 sm:min-h-[150px] sm:px-9 sm:py-6">
-            <img aria-hidden="true" src="https://assets.website-files.com/601431572b2178db2d32c0f9/614d24b0dea064b511734405_IMG_0620_reduced-p-3200.jpeg" alt="" className="pointer-events-none absolute inset-y-0 right-0 h-full w-full object-cover object-center opacity-75 saturate-125 sm:w-[68%] sm:opacity-100" />
+            <img
+              aria-hidden="true"
+              src="https://assets.website-files.com/601431572b2178db2d32c0f9/614d24b0dea064b511734405_IMG_0620_reduced-p-3200.jpeg"
+              alt=""
+              className="pointer-events-none absolute inset-y-0 right-0 h-full w-full object-cover object-center opacity-75 saturate-125 sm:w-[68%] sm:opacity-100"
+            />
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#062955]/55 via-[#0b4b91]/70 to-[#062955]/95 sm:bg-gradient-to-r sm:from-[#062955] sm:via-[#0b4b91]/78 sm:via-42% sm:to-[#0b4b91]/5" />
             <div className="pointer-events-none absolute -right-10 -top-24 h-72 w-72 rounded-full border-[34px] border-white/5" />
             <div className="pointer-events-none absolute right-[18%] top-[-110px] h-72 w-72 rotate-45 rounded-[42px] bg-white/[0.045]" />
@@ -1015,16 +1075,22 @@ function Index() {
       <Dialog open={!!categoryChoice} onOpenChange={(open) => !open && setCategoryChoice(null)}>
         <DialogContent className="w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-3xl border border-slate-200/80 bg-white p-0 shadow-[0_28px_90px_-28px_rgba(5,35,75,0.45)] dark:border-slate-700 dark:bg-slate-900 sm:max-h-[85vh] sm:w-full sm:max-w-xl">
           <div className="relative overflow-hidden bg-gradient-to-br from-[#082b55] via-[#0b4b91] to-[#087eb2] px-6 py-6 text-white sm:px-7">
-            <div aria-hidden="true" className="pointer-events-none absolute -right-10 -top-20 h-56 w-56 rounded-full border-[28px] border-white/10" />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -right-10 -top-20 h-56 w-56 rounded-full border-[28px] border-white/10"
+            />
             <div className="relative flex items-center gap-3">
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15 text-white ring-1 ring-white/20">
-                {categoriaSelecionada && (() => {
-                  const CategoryIcon = categoriaSelecionada.icon;
-                  return <CategoryIcon className="h-6 w-6" />;
-                })()}
+                {categoriaSelecionada &&
+                  (() => {
+                    const CategoryIcon = categoriaSelecionada.icon;
+                    return <CategoryIcon className="h-6 w-6" />;
+                  })()}
               </span>
               <div className="min-w-0">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-cyan-100">Hub Operacional</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-cyan-100">
+                  Hub Operacional
+                </p>
                 <DialogTitle className="mt-1 text-xl font-bold text-white">
                   {categoriaSelecionada?.nome || "Escolha uma ferramenta"}
                 </DialogTitle>
@@ -1037,15 +1103,20 @@ function Index() {
           <div className="grid gap-3 p-5 sm:p-6">
             {ferramentasCategoriaSelecionada.map((tool) => {
               const ToolIcon = tool.icon;
-              const optionClass = "group flex w-full items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-300 hover:bg-blue-50/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-blue-500 dark:hover:bg-slate-700";
+              const optionClass =
+                "group flex w-full items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-300 hover:bg-blue-50/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-blue-500 dark:hover:bg-slate-700";
               const optionContent = (
                 <>
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-[#1768c4] ring-1 ring-blue-100 dark:bg-blue-950 dark:text-blue-300 dark:ring-blue-900">
                     <ToolIcon className="h-5 w-5" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block font-semibold text-[#123763] dark:text-white">{tool.nome}</span>
-                    <span className="mt-0.5 block text-sm leading-5 text-slate-500 dark:text-slate-400">{tool.descricao}</span>
+                    <span className="block font-semibold text-[#123763] dark:text-white">
+                      {tool.nome}
+                    </span>
+                    <span className="mt-0.5 block text-sm leading-5 text-slate-500 dark:text-slate-400">
+                      {tool.descricao}
+                    </span>
                   </span>
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-50 text-[#1768c4] transition group-hover:translate-x-0.5 dark:bg-slate-700 dark:text-blue-300">
                     <ArrowRight className="h-4 w-4" />
@@ -1082,7 +1153,6 @@ function Index() {
           </div>
         </DialogContent>
       </Dialog>
-
     </div>
   );
 }

@@ -91,6 +91,10 @@ function isWeekend(d: Date): boolean {
   return d.getDay() === 0 || d.getDay() === 6;
 }
 
+// Âncora fixa do ciclo 2x2: Plantão 1 trabalha 07/12/2026 e 08/12/2026, folga 09/12 e 10/12.
+// Plantão 2 é o inverso (complementar), cobrindo as folgas do Plantão 1.
+const ANCORA_PLANTAO = new Date(2026, 11, 7); // 07/12/2026 (local)
+
 function calcularStatusPorFormula(col: Colaborador, data: Date): "TRABALHA" | "FOLGA" | null {
   const escala = col.escala;
   const esc = escala.toUpperCase();
@@ -98,14 +102,11 @@ function calcularStatusPorFormula(col: Colaborador, data: Date): "TRABALHA" | "F
     return isWeekend(data) ? "FOLGA" : "TRABALHA";
   }
   if (esc === "PLANTÃO 1" || esc === "PLANTÃO 2") {
-    if (!col.data_ancora) return null;
-    const ancora = new Date(col.data_ancora);
-    const diff = Math.floor((data.getTime() - ancora.getTime()) / 86400000);
-    if (diff < 0) return null;
-    // Ciclo 2x2: dias 0-1 TRABALHA, dias 2-3 FOLGA
-    // Plantão 2 tem offset de +2 dias (complementar)
+    const dia = new Date(data.getFullYear(), data.getMonth(), data.getDate());
+    const diff = Math.round((dia.getTime() - ANCORA_PLANTAO.getTime()) / 86400000);
+    // Ciclo 2x2: dias 0-1 TRABALHA, dias 2-3 FOLGA (Plantão 1). Plantão 2 defasado em +2.
     const offset = esc === "PLANTÃO 2" ? 2 : 0;
-    const phase = (diff + offset) % 4;
+    const phase = ((diff % 4) + 4 + offset) % 4;
     return phase < 2 ? "TRABALHA" : "FOLGA";
   }
   // Férias: não tem fórmula, depende do que foi importado/cadastrado manualmente
@@ -175,12 +176,12 @@ function EscalaPage() {
   }, [acessoVerificado]);
 
   // --- Semana atual ---
-  const hoje = new Date();
+  const hoje = useMemo(() => new Date(), []);
   const semanaRef = useMemo(() => {
     const ref = new Date(hoje);
     ref.setDate(ref.getDate() + semanaOffset * 7);
     return ref;
-  }, [semanaOffset]);
+  }, [hoje, semanaOffset]);
 
   const diasSemana = useMemo(() => getWeekDates(semanaRef), [semanaRef]);
 
@@ -189,21 +190,28 @@ function EscalaPage() {
     const map: Record<string, Record<string, "TRABALHA" | "FOLGA">> = {};
     for (const col of colaboradores) {
       const row: Record<string, "TRABALHA" | "FOLGA"> = {};
+      const formulaFixa = ["COMERCIAL", "PLANTÃO 1", "PLANTÃO 2"].includes(
+        col.escala.toUpperCase(),
+      );
       for (const d of diasSemana) {
         const iso = formatDateISO(d);
-        // 1. Verifica se há registro manual/editado
-        const manual = escalaDias.find((ed) => ed.colaborador_id === col.id && ed.data === iso);
-        if (manual) {
-          row[iso] = manual.status;
+        const registro = escalaDias.find((ed) => ed.colaborador_id === col.id && ed.data === iso);
+        // Edição manual sempre vence. Para escalas com fórmula fixa (Comercial/Plantões),
+        // a fórmula é a fonte padrão (evita "reset"/divergência por registros importados antigos).
+        if (registro?.editado_manual) {
+          row[iso] = registro.status;
           continue;
         }
-        // 2. Calcula por fórmula
         const formula = calcularStatusPorFormula(col, d);
         if (formula) {
           row[iso] = formula;
           continue;
         }
-        // 3. Se não tem fórmula (Férias sem dados), marca FOLGA
+        if (registro) {
+          row[iso] = registro.status;
+          continue;
+        }
+        // Sem fórmula e sem registro (ex.: Férias) => FOLGA
         row[iso] = "FOLGA";
       }
       map[col.id] = row;
@@ -256,7 +264,7 @@ function EscalaPage() {
       const status = gridStatus[c.id]?.[hojeISO];
       return status === "TRABALHA";
     });
-  }, [colaboradores, gridStatus]);
+  }, [colaboradores, gridStatus, hoje]);
 
   const hojeISO = formatDateISO(hoje);
 
@@ -683,28 +691,6 @@ function EscalaPage() {
     URL.revokeObjectURL(url);
     toast.success("Escala exportada com formatação!");
   };
-
-  // --- Marcar data_ancora automaticamente para plantonistas sem ancora ---
-  useEffect(() => {
-    if (!colaboradores.length || !escalaDias.length) return;
-    const semAncora = colaboradores.filter(
-      (c) =>
-        (c.escala.toUpperCase() === "PLANTÃO 1" || c.escala.toUpperCase() === "PLANTÃO 2") &&
-        !c.data_ancora,
-    );
-    for (const col of semAncora) {
-      const dias = escalaDias
-        .filter((ed) => ed.colaborador_id === col.id && ed.status === "TRABALHA")
-        .sort((a, b) => a.data.localeCompare(b.data));
-      if (dias.length) {
-        supabase
-          .from("colaboradores_escala")
-          .update({ data_ancora: dias[0].data })
-          .eq("id", col.id)
-          .then(() => carregarDados());
-      }
-    }
-  }, [colaboradores, escalaDias]);
 
   // --- Edição inline ---
   const [editando, setEditando] = useState<{ colId: number; campo: string } | null>(null);
