@@ -360,6 +360,7 @@ function parseCsvData(rows: Record<string, unknown>[]): {
 } {
   const recursos = new Set<number>();
   const atividades: Omit<FieldAtividade, "id" | "dia_id">[] = [];
+  const order = detectDateOrder(rows);
   let dataDia: string | null = null;
 
   for (const row of rows) {
@@ -376,7 +377,7 @@ function parseCsvData(rows: Record<string, unknown>[]): {
 
     const rawDate = get("Data") || get("data");
     if (rawDate !== "" && rawDate != null && !dataDia) {
-      const parsed = parseFieldDate(rawDate);
+      const parsed = parseFieldDate(rawDate, order);
       if (parsed) dataDia = parsed;
     }
 
@@ -441,7 +442,43 @@ function excelSerialToDate(serial: number): Date | null {
   return new Date(Math.round((serial - 25569) * 86400 * 1000));
 }
 
-function parseFieldDate(raw: unknown): string | null {
+function isValidYmd(y: number, m: number, d: number): boolean {
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function fmtYmd(y: number, m: number, d: number): string {
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+function formatDateBR(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function detectDateOrder(rows: Record<string, unknown>[]): "DMY" | "MDY" {
+  let dmy = 0;
+  let mdy = 0;
+  for (const row of rows) {
+    const raw = row["Data"] ?? row["data"] ?? row["DATA"] ?? "";
+    const t = excelValueToText(raw).trim();
+    if (!t) continue;
+    const parts = t.split(/[/-]/);
+    if (parts.length !== 3) continue;
+    const [a, b, c] = parts.map((p) => parseInt(p, 10));
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) continue;
+    if (c > 1900) {
+      if (a > 12 && b >= 1 && b <= 12) dmy++;
+      else if (b > 12 && a >= 1 && a <= 12) mdy++;
+    }
+  }
+  if (mdy > dmy) return "MDY";
+  return "DMY";
+}
+
+function parseFieldDate(raw: unknown, order: "DMY" | "MDY" = "DMY"): string | null {
   if (!raw) return null;
   if (raw instanceof Date) {
     const y = raw.getFullYear();
@@ -465,13 +502,31 @@ function parseFieldDate(raw: unknown): string | null {
   if (!t) return null;
   const parts = t.split(/[/-]/);
   if (parts.length === 3) {
-    const [a, b, c] = parts.map(Number);
-    if (a > 1900) return `${a}-${String(b).padStart(2, "0")}-${String(c).padStart(2, "0")}`;
-    if (c > 1900) return `${c}-${String(b).padStart(2, "0")}-${String(a).padStart(2, "0")}`;
+    const [a, b, c] = parts.map((p) => parseInt(p, 10));
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) return null;
+    if (a > 1900) {
+      // YYYY-MM-DD
+      if (isValidYmd(a, b, c)) return fmtYmd(a, b, c);
+    } else if (c > 1900) {
+      // Desambigua por evidência no arquivo; se ambos <= 12 usa a ordem detectada.
+      if (a > 12 && b >= 1 && b <= 12) return fmtYmd(c, b, a); // DD/MM/YYYY
+      if (b > 12 && a >= 1 && a <= 12) return fmtYmd(c, a, b); // MM/DD/YYYY
+      if (order === "MDY") {
+        if (isValidYmd(c, a, b)) return fmtYmd(c, a, b);
+        if (isValidYmd(c, b, a)) return fmtYmd(c, b, a);
+      } else {
+        if (isValidYmd(c, b, a)) return fmtYmd(c, b, a);
+        if (isValidYmd(c, a, b)) return fmtYmd(c, a, b);
+      }
+    }
   }
-  const d = new Date(t);
-  if (!isNaN(d.getTime())) {
-    return d.toISOString().slice(0, 10);
+  // Último recurso: ISO YYYY-MM-DD
+  const iso = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (isValidYmd(y, m, d)) return fmtYmd(y, m, d);
   }
   return null;
 }
@@ -1437,18 +1492,20 @@ function UploadModal({
         }
 
         const parsed = parseCsvData(rows);
-        if (!parsed.data) {
-          setError("Não foi possível detectar a data no arquivo.");
-          return;
-        }
-        if (existingDates.has(parsed.data)) {
-          setError(`Data ${parsed.data} já foi importada.`);
-          return;
-        }
 
         setAtividades(parsed.atividades);
         setRecursos([...parsed.recursos].sort((a, b) => a - b));
         setDataDia(parsed.data);
+
+        if (!parsed.data) {
+          setError(
+            "Não foi possível detectar a data no arquivo. Selecione a data manualmente abaixo.",
+          );
+        } else if (existingDates.has(parsed.data)) {
+          setError(
+            `A data detectada (${formatDateBR(parsed.data)}) já foi importada. Confira a data ou exclua o dia existente antes de salvar.`,
+          );
+        }
         setPadraoCarregado(false);
         setEquipes([]);
         setCapacidades({});
@@ -1538,48 +1595,28 @@ function UploadModal({
     setIsSaving(true);
     let createdDiaId: number | null = null;
     try {
-      // Tenta pegar/criar o dia de forma atômica. Em caso de corrida, trata o erro
-      // de chave duplicada (23505) diretamente e aborta com mensagem amigável.
-      const { data: upserted, error: upsertErr } = await supabase
+      // Cria o dia. Nunca faz upsert que sobrescreve um dia existente.
+      const { data: existente } = await supabase
         .from("field_dias")
-        .upsert({ data: dataDia }, { onConflict: "data", ignoreDuplicates: false })
-        .select()
+        .select("id, data")
+        .eq("data", dataDia)
         .maybeSingle();
-
-      let diaData = upserted as { id: number; data: string } | null;
-      if (upsertErr) {
-        const msg = upsertErr.message || "";
-        // Se houver conflito de unique, recupera o registro existente
-        if (
-          upsertErr.code === "23505" ||
-          msg.includes("duplicate") ||
-          msg.includes("field_dias_data_key")
-        ) {
-          const { data: existente } = await supabase
-            .from("field_dias")
-            .select("*")
-            .eq("data", dataDia)
-            .maybeSingle();
-          if (existente) {
-            toast.error(
-              `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
-            );
-            await onSaved();
-            setIsSaving(false);
-            return;
-          }
-        }
-        throw new Error(upsertErr.message || "Erro ao salvar dia");
+      if (existente) {
+        toast.error(
+          `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
+        );
+        await onSaved();
+        setIsSaving(false);
+        return;
       }
 
-      if (!diaData) {
-        // Fallback: busca ou tenta insert
-        const { data: existente } = await supabase
-          .from("field_dias")
-          .select("*")
-          .eq("data", dataDia)
-          .maybeSingle();
-        if (existente) {
+      const { data: inserted, error: diaErr } = await supabase
+        .from("field_dias")
+        .insert({ data: dataDia })
+        .select()
+        .single();
+      if (diaErr) {
+        if (diaErr.code === "23505" || (diaErr.message || "").includes("duplicate")) {
           toast.error(
             `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
           );
@@ -1587,24 +1624,9 @@ function UploadModal({
           setIsSaving(false);
           return;
         }
-        const { data: inserted, error: diaErr } = await supabase
-          .from("field_dias")
-          .insert({ data: dataDia })
-          .select()
-          .single();
-        if (diaErr) {
-          if (diaErr.code === "23505" || (diaErr.message || "").includes("duplicate")) {
-            toast.error(
-              `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
-            );
-            await onSaved();
-            setIsSaving(false);
-            return;
-          }
-          throw new Error(diaErr.message || "Erro ao salvar dia");
-        }
-        diaData = inserted as { id: number; data: string };
+        throw new Error(diaErr.message || "Erro ao salvar dia");
       }
+      const diaData = inserted as { id: number; data: string };
 
       createdDiaId = diaData.id;
 
@@ -1768,13 +1790,19 @@ function UploadModal({
                   <input
                     type="date"
                     value={dataDia || ""}
-                    onChange={(e) => setDataDia(e.target.value || null)}
+                    onChange={(e) => {
+                      setDataDia(e.target.value || null);
+                      setError(null);
+                    }}
                     className="h-8 rounded-md border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
                   />
                   {dataDia && existingDates.has(dataDia) && (
                     <p className="mt-1 text-[11px] text-red-600">
                       Esta data já foi importada. Exclua o dia existente antes de salvar.
                     </p>
+                  )}
+                  {error && !(dataDia && existingDates.has(dataDia)) && (
+                    <p className="mt-1 text-[11px] text-amber-700">{error}</p>
                   )}
                 </div>
                 <div className="text-xs text-slate-500">
