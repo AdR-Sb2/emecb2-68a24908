@@ -39,13 +39,6 @@ export function SeletorBaixada({ habilitado, className = "", variant = "header" 
         !ativo ? "Separação por baixada ainda não disponível nesta aba" : "Filtrar por baixada"
       }
     >
-      <span
-        className={`text-[10px] font-semibold uppercase tracking-wide ${
-          variant === "header" ? "text-cyan-100/90" : "text-slate-500"
-        }`}
-      >
-        Baixada
-      </span>
       <div className="relative">
         <select
           aria-label="Selecionar baixada"

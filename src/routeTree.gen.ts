@@ -16,6 +16,7 @@ import { Route as BacklogRouteImport } from './routes/backlog'
 import { Route as BloqueadoRouteImport } from './routes/bloqueado'
 import { Route as CronogramaRouteImport } from './routes/cronograma'
 import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as DashboardsRouteImport } from './routes/dashboards'
 import { Route as ElevatoriasRouteImport } from './routes/elevatorias'
 import { Route as EscalaRouteImport } from './routes/escala'
 import { Route as EstoqueRouteImport } from './routes/estoque'
@@ -72,6 +73,11 @@ const CronogramaRoute = CronogramaRouteImport.update({
 const DashboardRoute = DashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DashboardsRoute = DashboardsRouteImport.update({
+  id: '/dashboards',
+  path: '/dashboards',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ElevatoriasRoute = ElevatoriasRouteImport.update({
@@ -194,6 +200,7 @@ export interface FileRoutesByFullPath {
   '/bloqueado': typeof BloqueadoRoute
   '/cronograma': typeof CronogramaRouteWithChildren
   '/dashboard': typeof DashboardRoute
+  '/dashboards': typeof DashboardsRoute
   '/elevatorias': typeof ElevatoriasRouteWithChildren
   '/escala': typeof EscalaRoute
   '/estoque': typeof EstoqueRoute
@@ -225,6 +232,7 @@ export interface FileRoutesByTo {
   '/bloqueado': typeof BloqueadoRoute
   '/cronograma': typeof CronogramaRouteWithChildren
   '/dashboard': typeof DashboardRoute
+  '/dashboards': typeof DashboardsRoute
   '/elevatorias': typeof ElevatoriasRouteWithChildren
   '/escala': typeof EscalaRoute
   '/estoque': typeof EstoqueRoute
@@ -257,6 +265,7 @@ export interface FileRoutesById {
   '/bloqueado': typeof BloqueadoRoute
   '/cronograma': typeof CronogramaRouteWithChildren
   '/dashboard': typeof DashboardRoute
+  '/dashboards': typeof DashboardsRoute
   '/elevatorias': typeof ElevatoriasRouteWithChildren
   '/escala': typeof EscalaRoute
   '/estoque': typeof EstoqueRoute
@@ -290,6 +299,7 @@ export interface FileRouteTypes {
     | '/bloqueado'
     | '/cronograma'
     | '/dashboard'
+    | '/dashboards'
     | '/elevatorias'
     | '/escala'
     | '/estoque'
@@ -321,6 +331,7 @@ export interface FileRouteTypes {
     | '/bloqueado'
     | '/cronograma'
     | '/dashboard'
+    | '/dashboards'
     | '/elevatorias'
     | '/escala'
     | '/estoque'
@@ -352,6 +363,7 @@ export interface FileRouteTypes {
     | '/bloqueado'
     | '/cronograma'
     | '/dashboard'
+    | '/dashboards'
     | '/elevatorias'
     | '/escala'
     | '/estoque'
@@ -384,6 +396,7 @@ export interface RootRouteChildren {
   BloqueadoRoute: typeof BloqueadoRoute
   CronogramaRoute: typeof CronogramaRouteWithChildren
   DashboardRoute: typeof DashboardRoute
+  DashboardsRoute: typeof DashboardsRoute
   ElevatoriasRoute: typeof ElevatoriasRouteWithChildren
   EscalaRoute: typeof EscalaRoute
   EstoqueRoute: typeof EstoqueRoute
@@ -452,6 +465,13 @@ declare module '@tanstack/react-router' {
       path: '/dashboard'
       fullPath: '/dashboard'
       preLoaderRoute: typeof DashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/dashboards': {
+      id: '/dashboards'
+      path: '/dashboards'
+      fullPath: '/dashboards'
+      preLoaderRoute: typeof DashboardsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/elevatorias': {
@@ -678,6 +698,7 @@ const rootRouteChildren: RootRouteChildren = {
   BloqueadoRoute: BloqueadoRoute,
   CronogramaRoute: CronogramaRouteWithChildren,
   DashboardRoute: DashboardRoute,
+  DashboardsRoute: DashboardsRoute,
   ElevatoriasRoute: ElevatoriasRouteWithChildren,
   EscalaRoute: EscalaRoute,
   EstoqueRoute: EstoqueRoute,

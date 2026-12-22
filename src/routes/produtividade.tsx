@@ -81,6 +81,7 @@ import { useEquipeAliases } from "@/hooks/use-equipe-aliases";
 import { toast } from "sonner";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
 import { DashboardComparacao } from "@/components/produtividade-dashboard";
+import { invalidarCacheProdutividade } from "@/lib/produtividade-cache";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
 import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useBaixada } from "@/lib/baixada-context";
@@ -2333,6 +2334,7 @@ function DayDetail({
           "Nenhuma O.S. atualizada — faça login para editar a Produtividade (RLS bloqueia escrita sem sessão).",
         );
       }
+      invalidarCacheProdutividade();
       setAtividades((prev) =>
         prev.map((a) =>
           a.dia_id === dia.id && a.ordem_manutencao === om && (a.id_recurso || null) === deTec
@@ -2739,6 +2741,7 @@ function ProdutividadePage() {
       }
       toast.success("Data atualizada!");
       setEditingDia(null);
+      invalidarCacheProdutividade();
       await loadDias();
     } catch (err) {
       toast.error(String(err));
@@ -2753,6 +2756,7 @@ function ProdutividadePage() {
       toast.success("Dia excluído com sucesso!");
       setDeletingDia(null);
       if (selectedDia?.id === deletingDia.id) setSelectedDia(null);
+      invalidarCacheProdutividade();
       await loadDias();
     } catch (err) {
       toast.error(String(err));
@@ -2773,6 +2777,7 @@ function ProdutividadePage() {
       }
       setRecursosToSave({});
       setGerenciarOpen(false);
+      invalidarCacheProdutividade();
       await loadDias();
       toast.success("Nomes salvos! Eles serão aplicados nas próximas importações.");
     } catch {
@@ -3007,7 +3012,10 @@ function ProdutividadePage() {
       <UploadModal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
-        onSaved={loadDias}
+        onSaved={() => {
+          invalidarCacheProdutividade();
+          void loadDias();
+        }}
         diasExistentes={dias}
         recursosMap={recursosMap}
         baixadaSelecionada={baixadaSel}

@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 import { Loader2, BarChart3, Link2Off } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { DashboardComparacao } from "@/components/produtividade-dashboard";
+import { useProdutividadeCache } from "@/lib/produtividade-cache";
 import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useBaixada } from "@/lib/baixada-context";
-import { applyBaixadaFilter } from "@/lib/baixada";
 import logoHeader from "@/assets/logo-branca.png";
 
 export const Route = createFileRoute("/produtividade/publico/$token")({
@@ -21,9 +21,10 @@ export const Route = createFileRoute("/produtividade/publico/$token")({
 function PublicoProdutividadePage() {
   const { token } = Route.useParams();
   const { selecionada: baixadaSel } = useBaixada();
+  const { entry: cacheEntry } = useProdutividadeCache(baixadaSel);
   const [valido, setValido] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
-  const [datas, setDatas] = useState<string[]>([]);
+  const datas = cacheEntry.todasDatas;
   const [dia, setDia] = useState<string>(() => {
     try {
       return new URLSearchParams(window.location.search).get("dia") || "";
@@ -47,31 +48,6 @@ function PublicoProdutividadePage() {
       setLoading(false);
     })();
   }, [token]);
-
-  useEffect(() => {
-    let ativo = true;
-    (async () => {
-      const all: string[] = [];
-      let from = 0;
-      for (;;) {
-        let q = supabase
-          .from("field_dias")
-          .select("data")
-          .order("data", { ascending: false })
-          .range(from, from + 999);
-        q = applyBaixadaFilter(q, baixadaSel);
-        const { data, error } = await q;
-        if (error || !data || data.length === 0) break;
-        all.push(...data.map((d: { data: string }) => d.data));
-        if (data.length < 1000) break;
-        from += 1000;
-      }
-      if (ativo) setDatas([...new Set(all)]);
-    })();
-    return () => {
-      ativo = false;
-    };
-  }, [baixadaSel]);
 
   // Se o dia selecionado não existe mais no filtro atual, limpa.
   useEffect(() => {
@@ -145,7 +121,7 @@ function PublicoProdutividadePage() {
             onChange={(e) => mudarDia(e.target.value)}
             className="min-h-7 rounded-md border border-white/20 bg-white/10 px-2 text-[11px] text-white outline-none focus:bg-white/20"
           >
-            <option value="">Todos os dias</option>
+            <option value="">Mês atual</option>
             {datas.map((d) => (
               <option key={d} value={d} className="text-slate-800">
                 {diaBR(d)}

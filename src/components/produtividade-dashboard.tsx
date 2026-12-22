@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bar,
   BarChart,
@@ -16,6 +16,7 @@ import {
 } from "recharts";
 import {
   Activity,
+  AlertTriangle,
   ChevronRight,
   ClipboardList,
   Clock,
@@ -43,7 +44,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { supabase } from "@/lib/supabase";
+import {
+  carregarTodasDatasProdutividade,
+  carregarJanelaProdutividade,
+  cobreJanela,
+  invalidarCacheProdutividade,
+  janelasFaltantes,
+  obterEntradaCache,
+  obterVersaoCache,
+  useProdutividadeCache,
+} from "@/lib/produtividade-cache";
 import {
   equipeChaveFinal,
   equipeIndiceCor,
@@ -75,7 +85,7 @@ import {
   useProdutividadeConfig,
   type ProdutividadeConfig,
 } from "@/lib/produtividade-config";
-import { type SelecaoBaixada, applyBaixadaFilter, baixadaFilterValues } from "@/lib/baixada";
+import { type SelecaoBaixada } from "@/lib/baixada";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
@@ -325,6 +335,10 @@ function rangeDatas(inicio: string, fim: string): string[] {
 
 function hojeISO(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function mensagemErroCache(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function datasDoPeriodo(periodo: Periodo): string[] {
@@ -636,18 +650,22 @@ export function DashboardComparacao({
   const { data: config } = useProdutividadeConfig();
   const cfg: ProdutividadeConfig = config ?? CONFIG_PADRAO;
 
-  const [dias, setDias] = useState<FieldDia[]>([]);
-  const [atividades, setAtividades] = useState<FieldAtividade[]>([]);
-  const [equipes, setEquipes] = useState<FieldEquipe[]>([]);
-  const [recursosList, setRecursosList] = useState<Array<{ id_recurso: number; nome: string }>>([]);
-  const [todasDatas, setTodasDatas] = useState<string[]>([]);
+  const baixadaSelecionada: SelecaoBaixada = baixada ?? 2;
+  const { entry: cacheEntry, versao: versaoCache } = useProdutividadeCache(baixadaSelecionada);
+  const { dias, atividades, equipes, recursosList, todasDatas } = cacheEntry;
+
   const [periodo, setPeriodo] = useState<Periodo>(() =>
-    periodoInicial === "mes"
-      ? { type: "mes" }
-      : diaInicial
-        ? { type: "day", date: diaInicial }
-        : { type: "7" },
+    diaInicial ? { type: "day", date: diaInicial } : { type: "mes" },
   );
+  const datasPeriodo = useMemo(() => datasDoPeriodo(periodo), [periodo]);
+  const inicioPeriodo = datasPeriodo[0] ?? hojeISO();
+  const fimPeriodo = datasPeriodo.at(-1) ?? hojeISO();
+  const periodoCarregado =
+    cacheEntry.recursosCarregados && cobreJanela(cacheEntry, inicioPeriodo, fimPeriodo);
+  const inicioHistorico = adicionarDias(inicioPeriodo, -LOOKBACK_DIAS);
+  const historicoCoberto = cobreJanela(cacheEntry, inicioHistorico, fimPeriodo);
+  const inicioPrimeiraTelaRef = useRef(performance.now());
+  const primeiraTelaMedidaRef = useRef(false);
   const [filtroEquipe, setFiltroEquipe] = useState("");
   const [filtroTecnico, setFiltroTecnico] = useState("");
   const [filtroTipo, setFiltroTipo] = useState("");
@@ -655,6 +673,12 @@ export function DashboardComparacao({
   const [filtroStatus, setFiltroStatus] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [erroPeriodo, setErroPeriodo] = useState<string | null>(null);
+  const [tentativaPeriodo, setTentativaPeriodo] = useState(0);
+  const [historicoPronto, setHistoricoPronto] = useState(false);
+  const [historicoCarregando, setHistoricoCarregando] = useState(false);
+  const [historicoErro, setHistoricoErro] = useState<string | null>(null);
+  const [tentativaHistorico, setTentativaHistorico] = useState(0);
   const [podeUnificarEquipes, setPodeUnificarEquipes] = useState(false);
   const [unificarAberto, setUnificarAberto] = useState(false);
   const [equipeDetalhe, setEquipeDetalhe] = useState<LinhaEquipe | null>(null);
@@ -695,133 +719,111 @@ export function DashboardComparacao({
   }, [diaInicial]);
 
   useEffect(() => {
+    if (!periodoCarregado || loading || primeiraTelaMedidaRef.current) return;
+    primeiraTelaMedidaRef.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (import.meta.env.DEV) {
+          console.info(
+            `[Produtividade] Primeira tela em ${Math.round(
+              performance.now() - inicioPrimeiraTelaRef.current,
+            )} ms`,
+          );
+        }
+      });
+    });
+  }, [periodoCarregado, loading]);
+
+  useEffect(() => {
     if (periodoInicial === "mes") setPeriodo({ type: "mes" });
   }, [periodoInicial]);
 
+  // ── Fase 1: só o período exibido (no início, o mês atual) ──
+  // Cache por baixada: alternar Dias ↔ Dashboard ou voltar a um período já
+  // carregado não baixa nada de novo; Atualizar/importar/editar/excluir invalida.
   useEffect(() => {
     let ativo = true;
-    const load = async () => {
-      setLoading(true);
-      const datas = datasDoPeriodo(periodo);
-      const hoje = hojeISO();
-      const inicioJanela = adicionarDias(datas.length ? datas[0] : hoje, -LOOKBACK_DIAS);
-      const fimJanela = datas.length ? datas[datas.length - 1] : hoje;
+    const entrada = obterEntradaCache(baixadaSelecionada);
+    const pronto = entrada.recursosCarregados && cobreJanela(entrada, inicioPeriodo, fimPeriodo);
 
-      // Lista de datas disponíveis (paginada; filtra por baixada).
-      const allDates: string[] = [];
-      let dateFrom = 0;
-      for (;;) {
-        let q = supabase
-          .from("field_dias")
-          .select("data")
-          .order("data", { ascending: false })
-          .range(dateFrom, dateFrom + 999);
-        q = applyBaixadaFilter(q, baixada);
-        const { data, error } = await q;
-        if (error || !data || data.length === 0) break;
-        allDates.push(...data.map((d: { data: string }) => d.data));
-        if (data.length < 1000) break;
-        dateFrom += 1000;
-      }
-      if (!ativo) return;
-      setTodasDatas([...new Set(allDates)]);
+    if (pronto) {
+      setErroPeriodo(null);
+      setLoading(false);
+      return;
+    }
 
-      const recRes = await supabase.from("field_recursos").select("*");
-      if (!ativo) return;
-      if (recRes.error) {
-        console.warn(
-          "Falha ao carregar field_recursos (nomes de técnicos virarão IDs):",
-          recRes.error.message,
-        );
-      } else {
-        setRecursosList((recRes.data || []) as Array<{ id_recurso: number; nome: string }>);
-      }
+    setLoading(true);
+    setErroPeriodo(null);
+    setHistoricoPronto(false);
+    setHistoricoCarregando(false);
+    setHistoricoErro(null);
+    carregarJanelaProdutividade(baixadaSelecionada, { inicio: inicioPeriodo, fim: fimPeriodo })
+      .then(() => {
+        if (ativo && obterVersaoCache() === versaoCache) setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!ativo || obterVersaoCache() !== versaoCache) return;
+        console.error("Falha ao carregar produtividade:", err);
+        setErroPeriodo(mensagemErroCache(err));
+        setLoading(false);
+      });
 
-      let diasQuery = supabase
-        .from("field_dias")
-        .select("id,data,baixada,criado_em,observacao_geral")
-        .gte("data", inicioJanela)
-        .lte("data", fimJanela)
-        .order("data", { ascending: false });
-      diasQuery = applyBaixadaFilter(diasQuery, baixada);
-      const diasRes = await diasQuery;
-      if (!ativo) return;
-      const diasData = (diasRes.data || []) as FieldDia[];
-      setDias(diasData);
-
-      if (diasData.length > 0) {
-        const baixadaVals = baixadaFilterValues(baixada);
-        const buscarEquipes = async (): Promise<FieldEquipe[]> => {
-          const linhas: FieldEquipe[] = [];
-          let inicio = 0;
-          for (;;) {
-            let q = supabase
-              .from("field_equipes")
-              .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data,baixada)")
-              .gte("field_dias.data", inicioJanela)
-              .lte("field_dias.data", fimJanela)
-              .order("id")
-              .range(inicio, inicio + 999);
-            q =
-              baixadaVals.length === 1
-                ? q.eq("field_dias.baixada", baixadaVals[0])
-                : q.in("field_dias.baixada", baixadaVals);
-            const { data, error } = await q;
-            if (error) break;
-            if (!data || data.length === 0) break;
-            linhas.push(
-              ...data.map(({ field_dias: _dia, ...equipe }) => equipe as unknown as FieldEquipe),
-            );
-            if (data.length < 1000) break;
-            inicio += 1000;
-          }
-          return linhas;
-        };
-        const buscarAtividades = async (): Promise<FieldAtividade[]> => {
-          const linhas: FieldAtividade[] = [];
-          let inicio = 0;
-          for (;;) {
-            let q = supabase
-              .from("field_atividades")
-              .select(
-                "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min,field_dias!inner(data,baixada)",
-              )
-              .gte("field_dias.data", inicioJanela)
-              .lte("field_dias.data", fimJanela)
-              .order("id")
-              .range(inicio, inicio + 999);
-            q =
-              baixadaVals.length === 1
-                ? q.eq("field_dias.baixada", baixadaVals[0])
-                : q.in("field_dias.baixada", baixadaVals);
-            const { data, error } = await q;
-            if (error) break;
-            if (!data || data.length === 0) break;
-            linhas.push(
-              ...data.map(
-                ({ field_dias: _dia, ...atividade }) => atividade as unknown as FieldAtividade,
-              ),
-            );
-            if (data.length < 1000) break;
-            inicio += 1000;
-          }
-          return linhas;
-        };
-        const [ativs, eqs] = await Promise.all([buscarAtividades(), buscarEquipes()]);
-        if (!ativo) return;
-        setAtividades(ativs);
-        setEquipes(eqs);
-      } else {
-        setAtividades([]);
-        setEquipes([]);
-      }
-      if (ativo) setLoading(false);
-    };
-    void load();
     return () => {
       ativo = false;
     };
-  }, [periodo, refreshKey, baixada]);
+  }, [inicioPeriodo, fimPeriodo, baixadaSelecionada, refreshKey, versaoCache, tentativaPeriodo]);
+
+  // ── Fase 2: restante do histórico em segundo plano ─────────
+  // Não mexe em loading, filtros nem rolagem; só habilita comparações/médias.
+  useEffect(() => {
+    if (loading || !periodoCarregado) return;
+    let ativo = true;
+    const faltantes = janelasFaltantes(
+      obterEntradaCache(baixadaSelecionada),
+      inicioHistorico,
+      fimPeriodo,
+    );
+    const completo = faltantes.length === 0;
+    setHistoricoPronto(completo);
+    setHistoricoCarregando(!completo);
+    setHistoricoErro(null);
+
+    (async () => {
+      try {
+        await Promise.all([
+          carregarTodasDatasProdutividade(baixadaSelecionada),
+          (async () => {
+            for (const janela of faltantes) {
+              await carregarJanelaProdutividade(baixadaSelecionada, janela);
+              if (!ativo || obterVersaoCache() !== versaoCache) return;
+            }
+          })(),
+        ]);
+        if (!ativo || obterVersaoCache() !== versaoCache) return;
+        setHistoricoPronto(true);
+        setHistoricoCarregando(false);
+      } catch (err) {
+        if (!ativo || obterVersaoCache() !== versaoCache) return;
+        console.error("Falha ao carregar histórico da produtividade:", err);
+        setHistoricoPronto(false);
+        setHistoricoCarregando(false);
+        setHistoricoErro(mensagemErroCache(err));
+        toast.warning("Não foi possível carregar o histórico para comparações. Tente novamente.");
+      }
+    })();
+
+    return () => {
+      ativo = false;
+    };
+  }, [
+    inicioHistorico,
+    fimPeriodo,
+    baixadaSelecionada,
+    loading,
+    periodoCarregado,
+    versaoCache,
+    tentativaHistorico,
+  ]);
 
   // Rotação automática da comparação secundária dos KPIs.
   useEffect(() => {
@@ -835,6 +837,11 @@ export function DashboardComparacao({
   }, [rotacaoPausada, cfg.intervaloKpisSeg, drill, equipeDetalhe, osDetalhe]);
 
   const cmp = COMPARACOES[cmpIdx] || COMPARACOES[0];
+  /** Só comparações históricas dependem da fase 2; meta e "no período" não. */
+  const cmpPrecisaHistorico = cmp.id !== "meta" && cmp.id !== "periodo";
+  const comparacaoPendente = cmpPrecisaHistorico && (!historicoPronto || !historicoCoberto);
+  const comparacaoCarregando =
+    historicoCarregando || (!historicoErro && (!historicoPronto || !historicoCoberto));
 
   const mesesDisponiveis = useMemo(() => {
     const vistos = new Set<string>();
@@ -842,7 +849,6 @@ export function DashboardComparacao({
     return [...vistos].sort().reverse();
   }, [todasDatas]);
 
-  const datasPeriodo = useMemo(() => datasDoPeriodo(periodo), [periodo]);
   const datasPeriodoSet = useMemo(() => new Set(datasPeriodo), [datasPeriodo]);
   const diaPorId = useMemo(() => new Map(dias.map((d) => [d.id, d])), [dias]);
 
@@ -908,6 +914,8 @@ export function DashboardComparacao({
   // ── Janela de referência da comparação ativa ───────────────
   const datasRef = useMemo(() => datasReferencia(cmp.id, datasPeriodo), [cmp.id, datasPeriodo]);
   const osRef = useMemo(() => {
+    // Enquanto a fase 2 não termina, não calcula referências parciais.
+    if (!historicoPronto) return [];
     const datasRefSet = new Set(datasRef);
     const atividadesRef = atividades.filter((a) => {
       const dia = diaPorId.get(a.dia_id);
@@ -920,7 +928,15 @@ export function DashboardComparacao({
       aliases.equipes,
       aliases.integrantes,
     );
-  }, [atividades, diaPorId, datasRef, equipes, aliases.equipes, aliases.integrantes]);
+  }, [
+    historicoPronto,
+    atividades,
+    diaPorId,
+    datasRef,
+    equipes,
+    aliases.equipes,
+    aliases.integrantes,
+  ]);
   const osRefFiltrado = useMemo(() => {
     let lista = osRef;
     if (filtroEquipe) lista = lista.filter((os) => os.equipes.includes(filtroEquipe));
@@ -976,6 +992,27 @@ export function DashboardComparacao({
       texto: `${cmp.curto}: ${formato(ref)} · ${delta >= 0 ? "+" : ""}${delta.toFixed(0)}%`,
       delta,
     };
+  };
+
+  /** Nunca exibe zero nem valor parcial enquanto o histórico não chega. */
+  const renderLinhaComparacao = (linha: LinhaRef, title?: string, inverter = false): ReactNode => {
+    if (comparacaoPendente) {
+      return (
+        <span className="flex items-center gap-1 text-[10px] text-slate-400">
+          {comparacaoCarregando ? (
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+          ) : (
+            <AlertTriangle className="h-2.5 w-2.5 text-amber-500" />
+          )}
+          {comparacaoCarregando ? "carregando comparação…" : "comparação indisponível"}
+        </span>
+      );
+    }
+    return (
+      <div className={`text-[10px] font-medium ${corDelta(linha.delta, inverter)}`} title={title}>
+        {linha.texto}
+      </div>
+    );
   };
 
   const rotulosEquipe = useMemo(() => {
@@ -1384,7 +1421,7 @@ export function DashboardComparacao({
   const mediaHhCorretivaTecnico =
     tecnicosComCorretiva > 0 ? metricasPeriodo.hhCorretiva / tecnicosComCorretiva : 0;
 
-  if (loading) {
+  if (loading || (!periodoCarregado && !erroPeriodo)) {
     return (
       <div className="flex min-h-[300px] items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-[#1f7ad6]" />
@@ -1678,6 +1715,7 @@ export function DashboardComparacao({
               disabled={loading}
               onClick={() => {
                 setLoading(true);
+                invalidarCacheProdutividade();
                 setRefreshKey((k) => k + 1);
               }}
             >
@@ -1708,6 +1746,23 @@ export function DashboardComparacao({
         </CardContent>
       </Card>
 
+      {erroPeriodo && (
+        <Card className="border-amber-300 bg-amber-50 shadow-sm">
+          <CardContent className="flex flex-wrap items-center gap-2 p-3 text-xs text-amber-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Não foi possível carregar os dados do período: {erroPeriodo}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto h-7 text-[11px]"
+              onClick={() => setTentativaPeriodo((n) => n + 1)}
+            >
+              Tentar novamente
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {/* ── Controles: comparação cíclica ──────────────────── */}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-slate-500">Comparação dos KPIs:</span>
@@ -1733,6 +1788,23 @@ export function DashboardComparacao({
         </Button>
         {!rotacaoPausada && (
           <span className="text-[10px] text-slate-400">alterna a cada {cfg.intervaloKpisSeg}s</span>
+        )}
+        {historicoCarregando && (
+          <span className="flex items-center gap-1 text-[10px] text-slate-400">
+            <Loader2 className="h-3 w-3 animate-spin" /> carregando histórico para comparações…
+          </span>
+        )}
+        {historicoErro && (
+          <span className="flex items-center gap-1.5 text-[10px] text-amber-700">
+            <AlertTriangle className="h-3 w-3" /> histórico para comparações não carregado
+            <button
+              type="button"
+              className="font-semibold underline hover:text-amber-900"
+              onClick={() => setTentativaHistorico((n) => n + 1)}
+            >
+              Tentar novamente
+            </button>
+          </span>
         )}
       </div>
 
@@ -1797,12 +1869,7 @@ export function DashboardComparacao({
               <div className="text-[10px] text-slate-400">
                 {metricasPeriodo.osSusp} suspensas · {metricasPeriodo.osCanc} canceladas
               </div>
-              <div
-                className={`text-[10px] font-medium ${corDelta(linhaOsExec.delta)}`}
-                title={cmp.rotulo}
-              >
-                {linhaOsExec.texto}
-              </div>
+              {renderLinhaComparacao(linhaOsExec, cmp.rotulo)}
             </div>
             <ChevronRight className="ml-auto mt-1 h-4 w-4 shrink-0 text-slate-300" />
           </CardContent>
@@ -1848,9 +1915,7 @@ export function DashboardComparacao({
               <div className="text-[10px] text-slate-400">
                 em {diasPeriodoEfetivos} dia(s) com dados
               </div>
-              <div className={`text-[10px] font-medium ${corDelta(linhaMedia.delta)}`}>
-                {linhaMedia.texto}
-              </div>
+              {renderLinhaComparacao(linhaMedia)}
             </div>
           </CardContent>
         </Card>
@@ -1883,9 +1948,7 @@ export function DashboardComparacao({
                 </Tooltip>
               </TooltipProvider>
               <div className="text-[10px] text-slate-400">média {formatMinutos(hhDia)} por dia</div>
-              <div className={`text-[10px] font-medium ${corDelta(linhaHh.delta)}`}>
-                {linhaHh.texto}
-              </div>
+              {renderLinhaComparacao(linhaHh)}
             </div>
             <ChevronRight className="ml-auto mt-1 h-4 w-4 shrink-0 text-slate-300" />
           </CardContent>
@@ -1905,9 +1968,7 @@ export function DashboardComparacao({
                   ? `limite ${formatNumero(limiteCorretivas, 2)} no período`
                   : "limite não configurado"}
               </div>
-              <div className={`text-[10px] font-medium ${corDelta(linhaCorretivas.delta, true)}`}>
-                {linhaCorretivas.texto}
-              </div>
+              {renderLinhaComparacao(linhaCorretivas, undefined, true)}
             </div>
             <ChevronRight className="ml-auto mt-1 h-4 w-4 shrink-0 text-slate-300" />
           </CardContent>
@@ -1940,9 +2001,7 @@ export function DashboardComparacao({
               <div className="text-[10px] text-slate-400">
                 {formatNumero(shareHhCorretiva, 0)}% do HH executado
               </div>
-              <div className={`text-[10px] font-medium ${corDelta(linhaHhCorretiva.delta, true)}`}>
-                {linhaHhCorretiva.texto}
-              </div>
+              {renderLinhaComparacao(linhaHhCorretiva, undefined, true)}
             </div>
           </CardContent>
         </Card>
@@ -1958,9 +2017,7 @@ export function DashboardComparacao({
               <div className="text-[10px] text-slate-400">
                 {formatNumero(shareHhMelhoria, 0)}% do HH executado
               </div>
-              <div className={`text-[10px] font-medium ${corDelta(linhaHhMelhoria.delta)}`}>
-                {linhaHhMelhoria.texto}
-              </div>
+              {renderLinhaComparacao(linhaHhMelhoria)}
             </div>
           </CardContent>
         </Card>
@@ -1979,9 +2036,7 @@ export function DashboardComparacao({
                     <div className="text-[10px] text-slate-400">
                       {rankingEquipes.length} equipe(s) ativa(s)
                     </div>
-                    <div className={`text-[10px] font-medium ${corDelta(linhaMediaEquipe.delta)}`}>
-                      {linhaMediaEquipe.texto}
-                    </div>
+                    {renderLinhaComparacao(linhaMediaEquipe)}
                   </div>
                 </CardContent>
               </Card>
