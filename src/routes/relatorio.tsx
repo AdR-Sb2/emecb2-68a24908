@@ -19,6 +19,7 @@ import {
   Share2,
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { supabase } from "@/lib/supabase";
@@ -997,7 +998,10 @@ export function RelatorioPage({ publico = false }: { publico?: boolean } = {}) {
                     <Share2 className="h-4 w-4" /> Link
                   </button>
                 )}
-                <NavVoltarHome />
+                <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
               </div>
             )}
           </div>

@@ -75,12 +75,14 @@ import {
   useProdutividadeConfig,
   type ProdutividadeConfig,
 } from "@/lib/produtividade-config";
+import { type SelecaoBaixada, applyBaixadaFilter, baixadaFilterValues } from "@/lib/baixada";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
 export type FieldDia = {
   id: number;
   data: string;
+  baixada?: number;
   criado_em: string;
   observacao_geral: string;
 };
@@ -621,10 +623,13 @@ export function DashboardComparacao({
   diaInicial,
   periodoInicial,
   mostrarExportacao = false,
+  baixada = 2,
 }: {
   diaInicial?: string;
   periodoInicial?: "mes";
   mostrarExportacao?: boolean;
+  /** Filtro de baixada (1, 2 ou "todas"). Padrão: 2. */
+  baixada?: SelecaoBaixada;
 }) {
   const { user, profile } = useAuth();
   const aliases = useEquipeAliases();
@@ -702,13 +707,24 @@ export function DashboardComparacao({
       const inicioJanela = adicionarDias(datas.length ? datas[0] : hoje, -LOOKBACK_DIAS);
       const fimJanela = datas.length ? datas[datas.length - 1] : hoje;
 
-      const datesRes = await supabase
-        .from("field_dias")
-        .select("data")
-        .order("data", { ascending: false })
-        .limit(1000);
+      // Lista de datas disponíveis (paginada; filtra por baixada).
+      const allDates: string[] = [];
+      let dateFrom = 0;
+      for (;;) {
+        let q = supabase
+          .from("field_dias")
+          .select("data")
+          .order("data", { ascending: false })
+          .range(dateFrom, dateFrom + 999);
+        q = applyBaixadaFilter(q, baixada);
+        const { data, error } = await q;
+        if (error || !data || data.length === 0) break;
+        allDates.push(...data.map((d: { data: string }) => d.data));
+        if (data.length < 1000) break;
+        dateFrom += 1000;
+      }
       if (!ativo) return;
-      setTodasDatas([...new Set((datesRes.data || []).map((d: { data: string }) => d.data))]);
+      setTodasDatas([...new Set(allDates)]);
 
       const recRes = await supabase.from("field_recursos").select("*");
       if (!ativo) return;
@@ -721,28 +737,36 @@ export function DashboardComparacao({
         setRecursosList((recRes.data || []) as Array<{ id_recurso: number; nome: string }>);
       }
 
-      const diasRes = await supabase
+      let diasQuery = supabase
         .from("field_dias")
-        .select("*")
+        .select("id,data,baixada,criado_em,observacao_geral")
         .gte("data", inicioJanela)
         .lte("data", fimJanela)
         .order("data", { ascending: false });
+      diasQuery = applyBaixadaFilter(diasQuery, baixada);
+      const diasRes = await diasQuery;
       if (!ativo) return;
       const diasData = (diasRes.data || []) as FieldDia[];
       setDias(diasData);
 
       if (diasData.length > 0) {
+        const baixadaVals = baixadaFilterValues(baixada);
         const buscarEquipes = async (): Promise<FieldEquipe[]> => {
           const linhas: FieldEquipe[] = [];
           let inicio = 0;
           for (;;) {
-            const { data, error } = await supabase
+            let q = supabase
               .from("field_equipes")
-              .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data)")
+              .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data,baixada)")
               .gte("field_dias.data", inicioJanela)
               .lte("field_dias.data", fimJanela)
               .order("id")
               .range(inicio, inicio + 999);
+            q =
+              baixadaVals.length === 1
+                ? q.eq("field_dias.baixada", baixadaVals[0])
+                : q.in("field_dias.baixada", baixadaVals);
+            const { data, error } = await q;
             if (error) break;
             if (!data || data.length === 0) break;
             linhas.push(
@@ -757,15 +781,20 @@ export function DashboardComparacao({
           const linhas: FieldAtividade[] = [];
           let inicio = 0;
           for (;;) {
-            const { data, error } = await supabase
+            let q = supabase
               .from("field_atividades")
               .select(
-                "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min,field_dias!inner(data)",
+                "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min,field_dias!inner(data,baixada)",
               )
               .gte("field_dias.data", inicioJanela)
               .lte("field_dias.data", fimJanela)
               .order("id")
               .range(inicio, inicio + 999);
+            q =
+              baixadaVals.length === 1
+                ? q.eq("field_dias.baixada", baixadaVals[0])
+                : q.in("field_dias.baixada", baixadaVals);
+            const { data, error } = await q;
             if (error) break;
             if (!data || data.length === 0) break;
             linhas.push(
@@ -792,7 +821,7 @@ export function DashboardComparacao({
     return () => {
       ativo = false;
     };
-  }, [periodo, refreshKey]);
+  }, [periodo, refreshKey, baixada]);
 
   // Rotação automática da comparação secundária dos KPIs.
   useEffect(() => {

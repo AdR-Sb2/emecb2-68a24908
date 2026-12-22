@@ -3,6 +3,9 @@ import { useEffect, useState } from "react";
 import { Loader2, BarChart3, Link2Off } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { DashboardComparacao } from "@/components/produtividade-dashboard";
+import { SeletorBaixada } from "@/components/seletor-baixada";
+import { useBaixada } from "@/lib/baixada-context";
+import { applyBaixadaFilter } from "@/lib/baixada";
 import logoHeader from "@/assets/logo-branca.png";
 
 export const Route = createFileRoute("/produtividade/publico/$token")({
@@ -17,6 +20,7 @@ export const Route = createFileRoute("/produtividade/publico/$token")({
 
 function PublicoProdutividadePage() {
   const { token } = Route.useParams();
+  const { selecionada: baixadaSel } = useBaixada();
   const [valido, setValido] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [datas, setDatas] = useState<string[]>([]);
@@ -45,16 +49,34 @@ function PublicoProdutividadePage() {
   }, [token]);
 
   useEffect(() => {
+    let ativo = true;
     (async () => {
-      const { data, error } = await supabase
-        .from("field_dias")
-        .select("data")
-        .order("data", { ascending: false })
-        .limit(500);
-      if (error) return;
-      setDatas([...new Set((data || []).map((d: { data: string }) => d.data))]);
+      const all: string[] = [];
+      let from = 0;
+      for (;;) {
+        let q = supabase
+          .from("field_dias")
+          .select("data")
+          .order("data", { ascending: false })
+          .range(from, from + 999);
+        q = applyBaixadaFilter(q, baixadaSel);
+        const { data, error } = await q;
+        if (error || !data || data.length === 0) break;
+        all.push(...data.map((d: { data: string }) => d.data));
+        if (data.length < 1000) break;
+        from += 1000;
+      }
+      if (ativo) setDatas([...new Set(all)]);
     })();
-  }, []);
+    return () => {
+      ativo = false;
+    };
+  }, [baixadaSel]);
+
+  // Se o dia selecionado não existe mais no filtro atual, limpa.
+  useEffect(() => {
+    if (dia && datas.length > 0 && !datas.includes(dia)) setDia("");
+  }, [datas, dia]);
 
   const mudarDia = (d: string) => {
     setDia(d);
@@ -109,9 +131,12 @@ function PublicoProdutividadePage() {
               <p className="text-sm text-cyan-50/90">Compartilhado · visualização pública</p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] font-semibold text-cyan-50">
-            <BarChart3 className="h-3.5 w-3.5" /> Sem necessidade de login
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado variant="header" />
+            <span className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] font-semibold text-cyan-50">
+              <BarChart3 className="h-3.5 w-3.5" /> Sem necessidade de login
+            </span>
+          </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-medium text-cyan-100">Filtrar por dia:</span>
@@ -137,7 +162,11 @@ function PublicoProdutividadePage() {
           )}
         </div>
       </div>
-      <DashboardComparacao key={dia || "todos"} diaInicial={dia || undefined} />
+      <DashboardComparacao
+        key={`${baixadaSel}:${dia || "todos"}`}
+        diaInicial={dia || undefined}
+        baixada={baixadaSel}
+      />
     </div>
   );
 }

@@ -34,6 +34,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import logoHeader from "@/assets/logo-branca.png";
 const LazyEquipamentosTab = lazy(() => import("@/components/estoque/equipamentos-tab"));
 const LazyEstoqueSapTab = lazy(() => import("@/components/estoque/estoque-sap-tab"));
@@ -3626,7 +3627,10 @@ function EstoquePage() {
               <p className="truncate text-sm text-cyan-50/90">Eletromecânica · Almoxarifado</p>
             </div>
           </div>
-          <NavVoltarHome />
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
         </div>
       </div>
 

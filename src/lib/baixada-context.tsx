@@ -1,0 +1,81 @@
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { useLocation } from "@tanstack/react-router";
+import {
+  BAIXADA_PADRAO,
+  BAIXADA_STORAGE_KEY,
+  type SelecaoBaixada,
+  parseSelecaoBaixada,
+  rotaSuportaBaixada,
+} from "@/lib/baixada";
+
+type BaixadaContextValue = {
+  /** Seleção global persistida (vale ao navegar entre abas). */
+  selecionada: SelecaoBaixada;
+  setSelecionada: (value: SelecaoBaixada) => void;
+  /** Se a rota atual já aplica filtro por baixada. */
+  habilitadaNaRota: boolean;
+};
+
+const BaixadaContext = createContext<BaixadaContextValue | null>(null);
+
+function lerSelecaoInicial(): SelecaoBaixada {
+  if (typeof window === "undefined") return BAIXADA_PADRAO;
+  try {
+    return parseSelecaoBaixada(window.localStorage.getItem(BAIXADA_STORAGE_KEY)) ?? BAIXADA_PADRAO;
+  } catch {
+    return BAIXADA_PADRAO;
+  }
+}
+
+export function BaixadaProvider({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
+  const [selecionada, setSelecionadaState] = useState<SelecaoBaixada>(lerSelecaoInicial);
+
+  const setSelecionada = (value: SelecaoBaixada) => {
+    setSelecionadaState(value);
+    try {
+      window.localStorage.setItem(BAIXADA_STORAGE_KEY, String(value));
+    } catch {
+      // storage indisponível: mantém só em memória
+    }
+  };
+
+  // Sincroniza entre abas/janelas sem perder a seleção local.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== BAIXADA_STORAGE_KEY) return;
+      const next = parseSelecaoBaixada(e.newValue);
+      if (next) setSelecionadaState(next);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  const habilitadaNaRota = rotaSuportaBaixada(location.pathname);
+
+  const value = useMemo(
+    () => ({ selecionada, setSelecionada, habilitadaNaRota }),
+    [selecionada, habilitadaNaRota],
+  );
+
+  return <BaixadaContext.Provider value={value}>{children}</BaixadaContext.Provider>;
+}
+
+export function useBaixada() {
+  const ctx = useContext(BaixadaContext);
+  if (!ctx) throw new Error("useBaixada deve ser usado dentro de BaixadaProvider");
+  return ctx;
+}
+
+/** Versão segura para uso fora do provider (ex.: render isolado) — retorna padrão. */
+export function useBaixadaOpcional(): BaixadaContextValue {
+  const ctx = useContext(BaixadaContext);
+  const location = useLocation();
+  return (
+    ctx ?? {
+      selecionada: BAIXADA_PADRAO,
+      setSelecionada: () => {},
+      habilitadaNaRota: rotaSuportaBaixada(location.pathname),
+    }
+  );
+}

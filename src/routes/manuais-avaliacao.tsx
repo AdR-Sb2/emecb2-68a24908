@@ -13,6 +13,7 @@ import {
   Send,
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useAuth } from "../lib/auth";
 import { supabase } from "../lib/supabase";
 import { temPermissao } from "../lib/permissoes";
@@ -221,7 +222,10 @@ function AvaliacaoPage() {
               </p>
             </div>
           </div>
-          <NavVoltarHome />
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
         </div>
       </div>
 

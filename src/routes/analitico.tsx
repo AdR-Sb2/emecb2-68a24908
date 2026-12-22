@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import logoHeader from "@/assets/logo-branca.png";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
@@ -73,7 +74,10 @@ function AnaliticoPage() {
               </p>
             </div>
           </div>
-          <NavVoltarHome />
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
         </div>
       </div>
 

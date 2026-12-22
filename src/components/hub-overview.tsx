@@ -505,6 +505,7 @@ export function HubOverview({
       const { data: dayRows, error: daysError } = await supabase
         .from("field_dias")
         .select("*")
+        .eq("baixada", 2)
         .gte("data", dataISO(previousStart))
         .lte("data", todayIso)
         .order("data");
@@ -529,8 +530,9 @@ export function HubOverview({
         const { data, error } = await supabase
           .from("field_atividades")
           .select(
-            "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,duracao_min,field_dias!inner(data)",
+            "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,duracao_min,field_dias!inner(data,baixada)",
           )
+          .eq("field_dias.baixada", 2)
           .gte("field_dias.data", dataISO(previousStart))
           .lte("field_dias.data", todayIso)
           .order("id")
@@ -582,7 +584,8 @@ export function HubOverview({
       for (;;) {
         const { data, error } = await supabase
           .from("field_equipes")
-          .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data)")
+          .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data,baixada)")
+          .eq("field_dias.baixada", 2)
           .gte("field_dias.data", dataISO(monthStart))
           .lte("field_dias.data", todayIso)
           .order("id")

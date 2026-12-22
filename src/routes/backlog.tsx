@@ -39,6 +39,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { OsInfoIcon } from "@/components/os-info-icon";
 import logoHeader from "@/assets/logo-branca.png";
 import rawData from "@/data/backlog.json";
@@ -3084,7 +3085,10 @@ export function BacklogPage() {
               </p>
             </div>
           </div>
-          <NavVoltarHome />
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
         </div>
       </div>
 

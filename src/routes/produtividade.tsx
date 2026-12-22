@@ -1,5 +1,13 @@
 import { createFileRoute, Link, useNavigate, useLocation, Outlet } from "@tanstack/react-router";
-import { Component, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useState,
+  useCallback,
+  useRef,
+  type ReactNode,
+} from "react";
 import * as XLSX from "xlsx";
 import {
   BarChart,
@@ -74,6 +82,16 @@ import { toast } from "sonner";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
 import { DashboardComparacao } from "@/components/produtividade-dashboard";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
+import { SeletorBaixada } from "@/components/seletor-baixada";
+import { useBaixada } from "@/lib/baixada-context";
+import {
+  type Baixada,
+  type SelecaoBaixada,
+  applyBaixadaFilter,
+  baixadaLabel,
+  baixadaSelecionadaEhRegistro,
+  baixadaShortLabel,
+} from "@/lib/baixada";
 import logoHeader from "@/assets/logo-branca.png";
 
 import ProdutividadeMap from "@/components/produtividade-map";
@@ -132,6 +150,7 @@ class MapLoadError extends Component<
 type FieldDia = {
   id: number;
   data: string;
+  baixada: Baixada;
   criado_em: string;
   observacao_geral: string;
 };
@@ -1430,14 +1449,17 @@ function UploadModal({
   open,
   onClose,
   onSaved,
-  existingDates,
+  diasExistentes,
   recursosMap,
+  baixadaSelecionada,
 }: {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
-  existingDates: Set<string>;
+  /** Dias já cadastrados (para bloquear duplicidade por data+baixada). */
+  diasExistentes: FieldDia[];
   recursosMap: Map<number, string>;
+  baixadaSelecionada: SelecaoBaixada;
 }) {
   const [step, setStep] = useState<"upload" | "equipes">("upload");
   const [isSaving, setIsSaving] = useState(false);
@@ -1450,11 +1472,36 @@ function UploadModal({
   const [padraoCarregado, setPadraoCarregado] = useState(false);
   const [capacidades, setCapacidades] = useState<Record<number, number>>({});
   const [salvarCapPadrao, setSalvarCapPadrao] = useState(false);
+  const [baixadaImport, setBaixadaImport] = useState<Baixada | "">(
+    baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
+  );
+  const baixadaImportRef = useRef<Baixada | "">(
+    baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
+  );
 
-  const loadEquipesPadrao = useCallback(async () => {
+  useEffect(() => {
+    baixadaImportRef.current = baixadaImport;
+  }, [baixadaImport]);
+
+  useEffect(() => {
+    if (open) {
+      const inicial = baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "";
+      setBaixadaImport(inicial);
+      baixadaImportRef.current = inicial;
+    }
+  }, [open, baixadaSelecionada]);
+
+  const existingDates = useMemo(() => {
+    const b = baixadaImport;
+    if (b !== 1 && b !== 2) return new Set<string>();
+    return new Set(diasExistentes.filter((d) => d.baixada === b).map((d) => d.data));
+  }, [diasExistentes, baixadaImport]);
+
+  const loadEquipesPadrao = useCallback(async (baixada: Baixada) => {
     const { data } = await supabase
       .from("field_equipes_padrao")
       .select("nome_equipe, tecnicos")
+      .eq("baixada", baixada)
       .order("id");
     if (data && data.length > 0) {
       return data.map((d) => ({
@@ -1464,6 +1511,53 @@ function UploadModal({
     }
     return null;
   }, []);
+
+  const aplicarPadraoParaBaixada = useCallback(
+    async (baixada: Baixada | null, recursosAtuais: number[]) => {
+      // Capacidades padrão (por baixada; fallback para o valor padrão).
+      if (baixada) {
+        const { data: capData } = await supabase
+          .from("field_capacidade_padrao")
+          .select("id_recurso, capacidade_horas")
+          .eq("baixada", baixada);
+        const capPadrao = new Map<number, number>();
+        for (const c of capData || []) capPadrao.set(c.id_recurso, Number(c.capacidade_horas));
+        const caps: Record<number, number> = {};
+        for (const r of recursosAtuais) caps[r] = capPadrao.get(r) ?? CAPACIDADE_PADRAO_HORAS;
+        setCapacidades(caps);
+      } else {
+        const caps: Record<number, number> = {};
+        for (const r of recursosAtuais) caps[r] = CAPACIDADE_PADRAO_HORAS;
+        setCapacidades(caps);
+      }
+
+      const padrao = baixada ? await loadEquipesPadrao(baixada) : null;
+      if (padrao && padrao.length > 0) {
+        const recursoSet = new Set(recursosAtuais);
+        setEquipes(
+          padrao.map((p) => ({
+            nome: p.nome,
+            tecnicos: p.tecnicos.filter((t) => recursoSet.has(t)),
+          })),
+        );
+        setPadraoCarregado(true);
+      } else {
+        setEquipes([{ nome: "Equipe 1", tecnicos: [] }]);
+        setPadraoCarregado(false);
+      }
+    },
+    [loadEquipesPadrao],
+  );
+
+  // Quando a baixada de importação muda (ex.: usuário estava em "Baixada" e escolheu B1/B2),
+  // recarrega o padrão de equipes/capacidades dessa baixada.
+  useEffect(() => {
+    if (step !== "equipes") return;
+    const b = baixadaImport;
+    if (b !== 1 && b !== 2) return;
+    void aplicarPadraoParaBaixada(b, recursos);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baixadaImport]);
 
   const handleFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1497,50 +1591,41 @@ function UploadModal({
         setRecursos([...parsed.recursos].sort((a, b) => a - b));
         setDataDia(parsed.data);
 
+        const selAtual = baixadaImportRef.current;
         if (!parsed.data) {
           setError(
             "Não foi possível detectar a data no arquivo. Selecione a data manualmente abaixo.",
           );
-        } else if (existingDates.has(parsed.data)) {
-          setError(
-            `A data detectada (${formatDateBR(parsed.data)}) já foi importada. Confira a data ou exclua o dia existente antes de salvar.`,
-          );
+        } else if (selAtual === 1 || selAtual === 2) {
+          const dup = diasExistentes.some((d) => d.data === parsed.data && d.baixada === selAtual);
+          if (dup) {
+            setError(
+              `A data detectada (${formatDateBR(parsed.data)}) já foi importada na ${baixadaLabel(selAtual)}. Confira a data ou exclua o dia existente antes de salvar.`,
+            );
+          }
         }
         setPadraoCarregado(false);
         setEquipes([]);
         setCapacidades({});
 
-        // Pré-preenche a capacidade diária dos técnicos com o padrão salvo
-        const { data: capData } = await supabase
-          .from("field_capacidade_padrao")
-          .select("id_recurso, capacidade_horas");
-        const capPadrao = new Map<number, number>();
-        for (const c of capData || []) capPadrao.set(c.id_recurso, Number(c.capacidade_horas));
-        const caps: Record<number, number> = {};
-        for (const r of parsed.recursos) {
-          caps[r] = capPadrao.get(r) ?? CAPACIDADE_PADRAO_HORAS;
-        }
-        setCapacidades(caps);
-
-        // Tenta pré-preencher com a configuração padrão salva
-        const padrao = await loadEquipesPadrao();
-        if (padrao && padrao.length > 0) {
-          const recursoSet = new Set(parsed.recursos);
-          const novasEquipes = padrao.map((p) => ({
-            nome: p.nome,
-            tecnicos: p.tecnicos.filter((t) => recursoSet.has(t)),
-          }));
-          setEquipes(novasEquipes);
-          setPadraoCarregado(true);
-        } else {
-          setEquipes([{ nome: "Equipe 1", tecnicos: [] }]);
-        }
+        // Pré-preenche capacidades/equipes com padrão da baixada (se já definida).
+        const selImport = baixadaImportRef.current;
+        const baixadaPadrao: Baixada | null =
+          selImport === 1 || selImport === 2
+            ? selImport
+            : baixadaSelecionadaEhRegistro(baixadaSelecionada)
+              ? baixadaSelecionada
+              : null;
+        await aplicarPadraoParaBaixada(
+          baixadaPadrao,
+          [...parsed.recursos].sort((a, b) => a - b),
+        );
         setStep("equipes");
       } catch {
         setError("Erro ao processar o arquivo. Verifique o formato.");
       }
     },
-    [existingDates, loadEquipesPadrao],
+    [diasExistentes, aplicarPadraoParaBaixada, baixadaSelecionada],
   );
 
   const moveTecnico = (recurso: number, fromIdx: number | -1, toIdx: number) => {
@@ -1585,10 +1670,15 @@ function UploadModal({
       toast.error("Selecione a data do dia.");
       return;
     }
+    if (baixadaImport !== 1 && baixadaImport !== 2) {
+      toast.error("Selecione a baixada (Baixada 1 ou Baixada 2) antes de importar.");
+      return;
+    }
+    const baixadaDestino: Baixada = baixadaImport;
     // A data pode ter sido trocada à mão depois do arquivo (ou já existir no banco).
     if (existingDates.has(dataDia)) {
       toast.error(
-        `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
+        `Já existe um dia cadastrado com a data ${formatDateBR(dataDia)} na ${baixadaLabel(baixadaDestino)}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
       );
       return;
     }
@@ -1598,12 +1688,13 @@ function UploadModal({
       // Cria o dia. Nunca faz upsert que sobrescreve um dia existente.
       const { data: existente } = await supabase
         .from("field_dias")
-        .select("id, data")
+        .select("id, data, baixada")
         .eq("data", dataDia)
+        .eq("baixada", baixadaDestino)
         .maybeSingle();
       if (existente) {
         toast.error(
-          `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
+          `Já existe um dia cadastrado com a data ${formatDateBR(dataDia)} na ${baixadaLabel(baixadaDestino)}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
         );
         await onSaved();
         setIsSaving(false);
@@ -1612,13 +1703,13 @@ function UploadModal({
 
       const { data: inserted, error: diaErr } = await supabase
         .from("field_dias")
-        .insert({ data: dataDia })
-        .select()
+        .insert({ data: dataDia, baixada: baixadaDestino })
+        .select("id,data,baixada")
         .single();
       if (diaErr) {
         if (diaErr.code === "23505" || (diaErr.message || "").includes("duplicate")) {
           toast.error(
-            `Já existe um dia cadastrado com a data ${dataDia}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
+            `Já existe um dia cadastrado com a data ${formatDateBR(dataDia)} na ${baixadaLabel(baixadaDestino)}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
           );
           await onSaved();
           setIsSaving(false);
@@ -1626,7 +1717,7 @@ function UploadModal({
         }
         throw new Error(diaErr.message || "Erro ao salvar dia");
       }
-      const diaData = inserted as { id: number; data: string };
+      const diaData = inserted as { id: number; data: string; baixada: Baixada };
 
       createdDiaId = diaData.id;
 
@@ -1662,26 +1753,38 @@ function UploadModal({
         const padraoCapRows = Object.entries(capacidades).map(([r, h]) => ({
           id_recurso: Number(r),
           capacidade_horas: h,
+          baixada: baixadaDestino,
         }));
         if (padraoCapRows.length > 0) {
           const { error: capPadraoErr } = await supabase
             .from("field_capacidade_padrao")
-            .upsert(padraoCapRows, { onConflict: "id_recurso" });
+            .upsert(padraoCapRows, { onConflict: "id_recurso,baixada" });
           if (capPadraoErr) throw new Error(capPadraoErr.message);
         }
-        toast.success("Capacidades salvas como padrão!");
+        toast.success(`Capacidades salvas como padrão (${baixadaLabel(baixadaDestino)})!`);
       }
 
       if (salvarPadrao) {
-        await supabase.from("field_equipes_padrao").delete().neq("id", 0);
+        // IMPORTANTE: apaga/recria SOMENTE o padrão da baixada selecionada.
+        const { error: delPadraoErr } = await supabase
+          .from("field_equipes_padrao")
+          .delete()
+          .eq("baixada", baixadaDestino);
+        if (delPadraoErr) throw new Error(delPadraoErr.message);
         const padraoRows = equipes.map((e) => ({
           nome_equipe: e.nome,
           tecnicos: e.tecnicos,
+          baixada: baixadaDestino,
         }));
         if (padraoRows.length > 0) {
-          await supabase.from("field_equipes_padrao").insert(padraoRows);
+          const { error: insPadraoErr } = await supabase
+            .from("field_equipes_padrao")
+            .insert(padraoRows);
+          if (insPadraoErr) throw new Error(insPadraoErr.message);
         }
-        toast.success("Configuração de equipes salva como padrão!");
+        toast.success(
+          `Configuração de equipes salva como padrão (${baixadaLabel(baixadaDestino)})!`,
+        );
       }
 
       const ativRows = atividades.map((a) => ({ ...a, dia_id: diaData.id }));
@@ -1745,6 +1848,9 @@ function UploadModal({
     setPadraoCarregado(false);
     setCapacidades({});
     setSalvarCapPadrao(false);
+    const inicial = baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "";
+    setBaixadaImport(inicial);
+    baixadaImportRef.current = inicial;
   };
 
   return (
@@ -1784,7 +1890,28 @@ function UploadModal({
               </div>
             )}
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div>
+                  <div className="text-xs text-slate-500">Baixada</div>
+                  <select
+                    value={baixadaImport === "" ? "" : String(baixadaImport)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setBaixadaImport(v === "1" ? 1 : v === "2" ? 2 : "");
+                      setError(null);
+                    }}
+                    className="h-8 rounded-md border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <option value="">Selecione...</option>
+                    <option value="1">Baixada 1</option>
+                    <option value="2">Baixada 2</option>
+                  </select>
+                  {baixadaImport === "" && (
+                    <p className="mt-1 text-[11px] text-amber-700">
+                      Escolha a baixada para este dia.
+                    </p>
+                  )}
+                </div>
                 <div>
                   <div className="text-xs text-slate-500">Data do dia</div>
                   <input
@@ -1796,14 +1923,20 @@ function UploadModal({
                     }}
                     className="h-8 rounded-md border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
                   />
-                  {dataDia && existingDates.has(dataDia) && (
-                    <p className="mt-1 text-[11px] text-red-600">
-                      Esta data já foi importada. Exclua o dia existente antes de salvar.
-                    </p>
-                  )}
-                  {error && !(dataDia && existingDates.has(dataDia)) && (
-                    <p className="mt-1 text-[11px] text-amber-700">{error}</p>
-                  )}
+                  {dataDia &&
+                    (baixadaImport === 1 || baixadaImport === 2) &&
+                    existingDates.has(dataDia) && (
+                      <p className="mt-1 text-[11px] text-red-600">
+                        Esta data já foi importada na {baixadaLabel(baixadaImport as Baixada)}.
+                        Exclua o dia existente antes de salvar.
+                      </p>
+                    )}
+                  {error &&
+                    !(
+                      dataDia &&
+                      (baixadaImport === 1 || baixadaImport === 2) &&
+                      existingDates.has(dataDia)
+                    ) && <p className="mt-1 text-[11px] text-amber-700">{error}</p>}
                 </div>
                 <div className="text-xs text-slate-500">
                   {atividades.length} atividades, {recursos.length} técnicos
@@ -1975,11 +2108,23 @@ function UploadModal({
                 <button
                   type="button"
                   onClick={async () => {
-                    await supabase.from("field_equipes_padrao").delete().neq("id", 0);
+                    if (baixadaImport !== 1 && baixadaImport !== 2) {
+                      toast.error("Selecione a baixada antes de redefinir o padrão.");
+                      return;
+                    }
+                    const bImp: Baixada = baixadaImport;
+                    const { error: delErr } = await supabase
+                      .from("field_equipes_padrao")
+                      .delete()
+                      .eq("baixada", bImp);
+                    if (delErr) {
+                      toast.error("Erro ao redefinir padrão: " + delErr.message);
+                      return;
+                    }
                     setPadraoCarregado(false);
                     setSalvarPadrao(false);
                     setEquipes([{ nome: "Equipe 1", tecnicos: [] }]);
-                    toast.info("Configuração padrão redefinida. Monte as equipes do zero.");
+                    toast.info(`Configuração padrão da ${baixadaLabel(bImp)} redefinida.`);
                   }}
                   className="text-left text-[10px] text-red-500 hover:text-red-700 sm:text-center"
                 >
@@ -1992,7 +2137,11 @@ function UploadModal({
                 </Button>
                 <Button
                   onClick={handleSave}
-                  disabled={isSaving || (dataDia != null && existingDates.has(dataDia))}
+                  disabled={
+                    isSaving ||
+                    (baixadaImport !== 1 && baixadaImport !== 2) ||
+                    (dataDia != null && existingDates.has(dataDia))
+                  }
                 >
                   {isSaving ? (
                     <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -2429,6 +2578,7 @@ function DayDetail({
 function ProdutividadePage() {
   const location = useLocation();
   const abrirDashboardDoHub = new URLSearchParams(location.searchStr).get("aba") === "dashboard";
+  const { selecionada: baixadaSel } = useBaixada();
   const [dias, setDias] = useState<FieldDia[]>([]);
   const [recursos, setRecursos] = useState<FieldRecurso[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2491,8 +2641,14 @@ function ProdutividadePage() {
 
   const loadDias = useCallback(async () => {
     setLoading(true);
+    let q = supabase
+      .from("field_dias")
+      .select("id,data,baixada,criado_em,observacao_geral")
+      .order("data", { ascending: false })
+      .order("baixada", { ascending: true });
+    q = applyBaixadaFilter(q, baixadaSel);
     const [diasRes, recRes] = await Promise.all([
-      supabase.from("field_dias").select("*").order("data", { ascending: false }),
+      q,
       supabase.from("field_recursos").select("*").order("id_recurso"),
     ]);
     if (diasRes.error) console.warn("Falha ao carregar field_dias:", diasRes.error.message);
@@ -2502,15 +2658,29 @@ function ProdutividadePage() {
         recRes.error.message,
       );
     if (diasRes.data) setDias(diasRes.data as FieldDia[]);
+    else setDias([]);
     if (recRes.data) setRecursos(recRes.data as FieldRecurso[]);
     setLoading(false);
-  }, []);
+  }, [baixadaSel]);
 
   useEffect(() => {
     loadDias();
   }, [loadDias]);
 
-  const existingDates = useMemo(() => new Set(dias.map((d) => d.data)), [dias]);
+  // Se o dia selecionado não pertence mais ao filtro atual, volta para a lista.
+  useEffect(() => {
+    if (!selectedDia) return;
+    if (baixadaSel !== "todas" && selectedDia.baixada !== baixadaSel) {
+      setSelectedDia(null);
+    }
+  }, [baixadaSel, selectedDia]);
+
+  // Duplicidade é por (data, baixada) — a mesma data pode existir nas duas baixadas.
+  const existeDiaNaBaixada = useCallback(
+    (data: string, baixada: Baixada, ignorarId?: number) =>
+      dias.some((d) => d.data === data && d.baixada === baixada && d.id !== ignorarId),
+    [dias],
+  );
 
   const recursosMap = useMemo(() => {
     const m = new Map<number, string>();
@@ -2533,8 +2703,24 @@ function ProdutividadePage() {
       setEditingDia(null);
       return;
     }
-    if (existingDates.has(novaData)) {
-      toast.error("Já existe um dia cadastrado com essa data.");
+    // Valida duplicidade dentro da baixada do próprio registro.
+    if (existeDiaNaBaixada(novaData, editingDia.baixada, editingDia.id)) {
+      toast.error(
+        `Já existe um dia cadastrado com essa data na ${baixadaLabel(editingDia.baixada)}.`,
+      );
+      return;
+    }
+    const { data: conflito } = await supabase
+      .from("field_dias")
+      .select("id")
+      .eq("data", novaData)
+      .eq("baixada", editingDia.baixada)
+      .neq("id", editingDia.id)
+      .maybeSingle();
+    if (conflito) {
+      toast.error(
+        `Já existe um dia cadastrado com essa data na ${baixadaLabel(editingDia.baixada)}.`,
+      );
       return;
     }
     try {
@@ -2542,7 +2728,15 @@ function ProdutividadePage() {
         .from("field_dias")
         .update({ data: novaData })
         .eq("id", editingDia.id);
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (error.code === "23505" || (error.message || "").includes("duplicate")) {
+          toast.error(
+            `Já existe um dia cadastrado com essa data na ${baixadaLabel(editingDia.baixada)}.`,
+          );
+          return;
+        }
+        throw new Error(error.message);
+      }
       toast.success("Data atualizada!");
       setEditingDia(null);
       await loadDias();
@@ -2642,7 +2836,8 @@ function ProdutividadePage() {
               <p className="truncate text-sm text-cyan-50/90">Produtividade de Campo</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado variant="header" />
             {linkToken ? (
               <Button
                 variant="outline"
@@ -2711,7 +2906,13 @@ function ProdutividadePage() {
             <Card className="shadow-sm">
               <CardContent className="flex flex-col items-center justify-center py-12 text-center">
                 <CalendarDays className="mb-3 h-12 w-12 text-slate-300" />
-                <p className="text-sm text-slate-500">Nenhum dia importado ainda.</p>
+                <p className="text-sm text-slate-500">
+                  {baixadaSel === 1
+                    ? "Nenhum dia importado para a Baixada 1."
+                    : baixadaSel === "todas"
+                      ? "Nenhum dia importado para as baixadas."
+                      : "Nenhum dia importado ainda."}
+                </p>
                 <Button
                   onClick={() => setUploadOpen(true)}
                   className="mt-4 bg-[#0b3a73] hover:bg-[#002d74]"
@@ -2739,7 +2940,21 @@ function ProdutividadePage() {
                     <CardContent className="p-4">
                       <div className="flex items-center justify-between">
                         <div>
-                          <div className="text-sm font-bold capitalize">{label}</div>
+                          <div className="flex items-center gap-2">
+                            <div className="text-sm font-bold capitalize">{label}</div>
+                            {baixadaSel === "todas" && (
+                              <Badge
+                                variant="outline"
+                                className={
+                                  d.baixada === 1
+                                    ? "border-amber-300 bg-amber-50 text-[10px] font-semibold text-amber-700"
+                                    : "border-cyan-300 bg-cyan-50 text-[10px] font-semibold text-cyan-700"
+                                }
+                              >
+                                {baixadaShortLabel(d.baixada)}
+                              </Badge>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-500">
                             {d.observacao_geral || "Sem observação"}
                           </div>
@@ -2784,6 +2999,7 @@ function ProdutividadePage() {
           <DashboardComparacao
             mostrarExportacao
             periodoInicial={abrirDashboardDoHub ? "mes" : undefined}
+            baixada={baixadaSel}
           />
         </TabsContent>
       </Tabs>
@@ -2792,8 +3008,9 @@ function ProdutividadePage() {
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onSaved={loadDias}
-        existingDates={existingDates}
+        diasExistentes={dias}
         recursosMap={recursosMap}
+        baixadaSelecionada={baixadaSel}
       />
 
       <ConfiguracoesDialog

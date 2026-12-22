@@ -15,6 +15,7 @@ import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { TemaProvider, ThemeToggle } from "../lib/tema";
+import { BaixadaProvider } from "../lib/baixada-context";
 
 function NotFoundComponent() {
   return (
@@ -135,11 +136,13 @@ function ThemeInner() {
   const { user, profile } = useAuth();
   return (
     <TemaProvider userId={user?.id} temaPreferido={profile?.tema_preferido}>
-      <Outlet />
-      <div className="fixed bottom-4 right-4 z-50 sm:bottom-5 sm:right-5">
-        <ThemeToggle />
-      </div>
-      <Toaster richColors position="top-right" />
+      <BaixadaProvider>
+        <Outlet />
+        <div className="fixed bottom-4 right-4 z-50 sm:bottom-5 sm:right-5">
+          <ThemeToggle />
+        </div>
+        <Toaster richColors position="top-right" />
+      </BaixadaProvider>
     </TemaProvider>
   );
 }

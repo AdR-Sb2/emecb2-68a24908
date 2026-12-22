@@ -17,6 +17,7 @@ import {
 import logoHeader from "@/assets/logo-branca.png";
 import rawData from "@/data/testes.json";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Maximize2,
@@ -777,7 +778,10 @@ function TestesPage() {
               </p>
             </div>
           </div>
-          <NavVoltarHome />
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
         </div>
       </div>
       <h1 className="mb-3 text-base font-bold text-[#0b3a73] sm:text-lg dark:text-white">

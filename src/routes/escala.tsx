@@ -22,6 +22,7 @@ import {
   GripVertical,
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useAuth } from "../lib/auth";
 import { supabase } from "../lib/supabase";
 import { cargoTemPainel } from "../lib/permissoes";
@@ -875,7 +876,10 @@ function EscalaPage() {
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <NavVoltarHome />
+              <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
             </div>
           </div>
         </div>

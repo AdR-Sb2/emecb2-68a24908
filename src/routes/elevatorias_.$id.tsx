@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import logoHeader from "@/assets/logo-branca.png";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
@@ -643,7 +644,10 @@ function ElevatoriaFichaPage() {
                 </p>
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
             <NavVoltarHome />
+          </div>
           </div>
         </div>
 

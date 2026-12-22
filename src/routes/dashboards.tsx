@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import logoHeader from "@/assets/logo-branca.png";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useAuth } from "@/lib/auth";
 import { getCargoPaineis } from "@/lib/permissoes";
 import { getVisibleDashboardCards } from "@/lib/hub-navigation";
@@ -105,7 +106,10 @@ function DashboardsPage() {
                 <p className="truncate text-sm text-cyan-50/90">Eletromecânica · Dashboards</p>
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
             <NavVoltarHome />
+          </div>
           </div>
         </header>
 

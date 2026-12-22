@@ -19,6 +19,7 @@ import logoHeader from "@/assets/logo-branca.png";
 import rawData from "@/data/elevatorias.json";
 import { SlidersHorizontal } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
+import { SeletorBaixada } from "@/components/seletor-baixada";
 
 export const Route = createFileRoute("/dashboard")({
   head: () => ({
@@ -238,7 +239,10 @@ function DashboardPage() {
               </p>
             </div>
           </div>
-          <NavVoltarHome />
+          <div className="flex flex-wrap items-center gap-2">
+            <SeletorBaixada habilitado={false} variant="header" />
+            <NavVoltarHome />
+          </div>
         </div>
       </div>
 
