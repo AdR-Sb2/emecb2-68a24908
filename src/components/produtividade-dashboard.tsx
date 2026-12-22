@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bar,
   BarChart,
@@ -20,19 +20,17 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
-  Download,
   Flame,
   GitMerge,
   Hammer,
   ListChecks,
   Loader2,
-  Pause,
-  Play,
   RefreshCw,
   Target,
   Trophy,
   Users,
   Wrench,
+  X,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -76,6 +74,8 @@ import {
   ehCorretiva,
   ehMelhoria,
   ehPreventiva,
+  faltasLimiteCorretivas,
+  faltasMetaMensal,
   limiteCorretivasPeriodo,
   metaDiariaProporcional,
   metaIndividualPeriodo,
@@ -85,7 +85,7 @@ import {
   useProdutividadeConfig,
   type ProdutividadeConfig,
 } from "@/lib/produtividade-config";
-import { type SelecaoBaixada } from "@/lib/baixada";
+import { baixadaShortLabel, type Baixada, type SelecaoBaixada } from "@/lib/baixada";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
@@ -631,23 +631,30 @@ export type LinhaTecnico = {
 
 type Alerta = { nivel: "ok" | "atencao" | "critico"; texto: string; detalhe: string };
 
+export type DashboardActions = {
+  loading: boolean;
+  exportando: boolean;
+  atualizar: () => void;
+  exportar: () => void;
+};
+
 // ─── Dashboard ────────────────────────────────────────────────
 
 export function DashboardComparacao({
   diaInicial,
   periodoInicial,
-  mostrarExportacao = false,
+  onActionsChange,
   baixada = 2,
 }: {
   diaInicial?: string;
   periodoInicial?: "mes";
-  mostrarExportacao?: boolean;
+  onActionsChange?: (actions: DashboardActions | null) => void;
   /** Filtro de baixada (1, 2 ou "todas"). Padrão: 2. */
   baixada?: SelecaoBaixada;
 }) {
   const { user, profile } = useAuth();
   const aliases = useEquipeAliases();
-  const { data: config } = useProdutividadeConfig();
+  const { data: config, isLoading: configLoading } = useProdutividadeConfig();
   const cfg: ProdutividadeConfig = config ?? CONFIG_PADRAO;
 
   const baixadaSelecionada: SelecaoBaixada = baixada ?? 2;
@@ -825,16 +832,17 @@ export function DashboardComparacao({
     tentativaHistorico,
   ]);
 
+  const segundosRotacao =
+    cfg.intervaloKpisSeg > 0 ? cfg.intervaloKpisSeg : CONFIG_PADRAO.intervaloKpisSeg;
+
   // Rotação automática da comparação secundária dos KPIs.
   useEffect(() => {
     if (rotacaoPausada || drill || equipeDetalhe || osDetalhe) return;
-    const segundos =
-      cfg.intervaloKpisSeg > 0 ? cfg.intervaloKpisSeg : CONFIG_PADRAO.intervaloKpisSeg;
     const id = window.setInterval(() => {
       setCmpIdx((i) => (i + 1) % COMPARACOES.length);
-    }, segundos * 1000);
+    }, segundosRotacao * 1000);
     return () => window.clearInterval(id);
-  }, [rotacaoPausada, cfg.intervaloKpisSeg, drill, equipeDetalhe, osDetalhe]);
+  }, [rotacaoPausada, segundosRotacao, drill, equipeDetalhe, osDetalhe]);
 
   const cmp = COMPARACOES[cmpIdx] || COMPARACOES[0];
   /** Só comparações históricas dependem da fase 2; meta e "no período" não. */
@@ -902,14 +910,37 @@ export function DashboardComparacao({
   }, [recursosList]);
 
   // ── Metas / limites do período ─────────────────────────────
-  const metaTotal = useMemo(() => metaProporcional(cfg, datasPeriodo), [cfg, datasPeriodo]);
-  const metaDiaria = useMemo(() => metaDiariaProporcional(cfg, datasPeriodo), [cfg, datasPeriodo]);
+  const metaTotal = useMemo(
+    () => metaProporcional(cfg, datasPeriodo, baixadaSelecionada),
+    [cfg, datasPeriodo, baixadaSelecionada],
+  );
+  const metaDiaria = useMemo(
+    () => metaDiariaProporcional(cfg, datasPeriodo, baixadaSelecionada),
+    [cfg, datasPeriodo, baixadaSelecionada],
+  );
   const temMeta = metaTotal > 0;
   const pctMeta = temMeta ? (metricasPeriodo.osExec / metaTotal) * 100 : null;
   const limiteCorretivas = useMemo(
-    () => limiteCorretivasPeriodo(cfg, datasPeriodo),
-    [cfg, datasPeriodo],
+    () => limiteCorretivasPeriodo(cfg, datasPeriodo, baixadaSelecionada),
+    [cfg, datasPeriodo, baixadaSelecionada],
   );
+  const avisosConfiguracaoBaixada = useMemo(() => {
+    if (baixadaSelecionada !== "todas" || configLoading) return [];
+    const avisos: string[] = [];
+    const semMeta = new Set(
+      faltasMetaMensal(cfg, datasPeriodo, baixadaSelecionada).map(({ baixada }) => baixada),
+    );
+    const semLimite = new Set(faltasLimiteCorretivas(cfg, baixadaSelecionada));
+    for (const baixada of [1, 2] as Baixada[]) {
+      if (semMeta.has(baixada)) {
+        avisos.push(`meta mensal ausente para ${baixadaShortLabel(baixada)}`);
+      }
+      if (semLimite.has(baixada)) {
+        avisos.push(`limite de corretivas ausente para ${baixadaShortLabel(baixada)}`);
+      }
+    }
+    return avisos;
+  }, [cfg, datasPeriodo, baixadaSelecionada, configLoading]);
 
   // ── Janela de referência da comparação ativa ───────────────
   const datasRef = useMemo(() => datasReferencia(cmp.id, datasPeriodo), [cmp.id, datasPeriodo]);
@@ -1037,7 +1068,10 @@ export function DashboardComparacao({
     return mapa;
   }, [equipes, aliases.equipes, aliases.integrantes]);
 
-  const nomeDaEquipe = (chave: string) => rotulosEquipe.get(chave)?.nome || chave || "Sem equipe";
+  const nomeDaEquipe = useCallback(
+    (chave: string) => rotulosEquipe.get(chave)?.nome || chave || "Sem equipe",
+    [rotulosEquipe],
+  );
 
   // ── Opções dos filtros da barra superior ───────────────────
   const opcoesEquipe = useMemo(
@@ -1061,6 +1095,38 @@ export function DashboardComparacao({
     for (const os of osPeriodo) if (os.planta) vistos.add(os.planta);
     return [...vistos].sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [osPeriodo]);
+  const filtrosAtivos = [
+    ...(filtroEquipe
+      ? [
+          {
+            label: `Equipe: ${opcoesEquipe.find((opcao) => opcao.chave === filtroEquipe)?.nome || filtroEquipe}`,
+            limpar: () => setFiltroEquipe(""),
+          },
+        ]
+      : []),
+    ...(filtroTecnico
+      ? [
+          {
+            label: `Técnico: ${opcoesTecnico.find((opcao) => String(opcao.id) === filtroTecnico)?.nome || filtroTecnico}`,
+            limpar: () => setFiltroTecnico(""),
+          },
+        ]
+      : []),
+    ...(filtroTipo
+      ? [{ label: `Tipo de OS: ${filtroTipo}`, limpar: () => setFiltroTipo("") }]
+      : []),
+    ...(filtroLocal
+      ? [{ label: `Local / Elevatória: ${filtroLocal}`, limpar: () => setFiltroLocal("") }]
+      : []),
+    ...(filtroStatus
+      ? [
+          {
+            label: `Status: ${STATUS_OS.find((status) => status.key === filtroStatus)?.rotulo || filtroStatus}`,
+            limpar: () => setFiltroStatus(""),
+          },
+        ]
+      : []),
+  ];
 
   // ── Ranking de equipes (com meta individual) ───────────────
   const rankingEquipes = useMemo<LinhaEquipe[]>(() => {
@@ -1421,14 +1487,6 @@ export function DashboardComparacao({
   const mediaHhCorretivaTecnico =
     tecnicosComCorretiva > 0 ? metricasPeriodo.hhCorretiva / tecnicosComCorretiva : 0;
 
-  if (loading || (!periodoCarregado && !erroPeriodo)) {
-    return (
-      <div className="flex min-h-[300px] items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-[#1f7ad6]" />
-      </div>
-    );
-  }
-
   const periodoTexto =
     periodo.type === "day"
       ? periodo.date
@@ -1491,7 +1549,13 @@ export function DashboardComparacao({
   const abrirDrill = (titulo: string, filtro: (os: OsAgrupada) => boolean) =>
     setDrill({ titulo, subtitulo: `${periodoTexto} · ${datasPeriodo.length} dia(s)`, filtro });
 
-  const exportarOsExecutadas = async () => {
+  const atualizarDashboard = useCallback(() => {
+    setLoading(true);
+    invalidarCacheProdutividade();
+    setRefreshKey((k) => k + 1);
+  }, []);
+
+  const exportarOsExecutadas = useCallback(async () => {
     const linhas = osFiltrado
       .filter((os) => os.concluida)
       .sort((a, b) => (a.datas[0] || "").localeCompare(b.datas[0] || "") || a.om - b.om);
@@ -1559,235 +1623,332 @@ export function DashboardComparacao({
     } finally {
       setExportando(false);
     }
-  };
+  }, [osFiltrado, datasPeriodo, nomeDaEquipe, recursosMap]);
+
+  const exportarDashboard = useCallback(() => {
+    void exportarOsExecutadas();
+  }, [exportarOsExecutadas]);
+
+  useEffect(() => {
+    if (!onActionsChange) return;
+    onActionsChange({
+      loading,
+      exportando,
+      atualizar: atualizarDashboard,
+      exportar: exportarDashboard,
+    });
+  }, [onActionsChange, loading, exportando, atualizarDashboard, exportarDashboard]);
+
+  useEffect(
+    () => () => {
+      onActionsChange?.(null);
+    },
+    [onActionsChange],
+  );
+
+  if (loading || (!periodoCarregado && !erroPeriodo)) {
+    return (
+      <div className="flex min-h-[300px] items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-[#1f7ad6]" />
+      </div>
+    );
+  }
+
+  const periodoAtivo = periodo.type !== "mes" || Boolean(periodo.mes);
+  const filtroSelectClass = (ativo: boolean) =>
+    `h-9 rounded-md border px-3 text-xs outline-none transition focus:ring-2 ${
+      ativo
+        ? "border-blue-500 bg-blue-50 text-blue-900 ring-1 ring-blue-200 dark:border-blue-500 dark:bg-blue-950/30 dark:text-blue-100"
+        : "border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+    }`;
+  const filtroLabelClass = (ativo: boolean) =>
+    `text-[11px] font-medium ${
+      ativo ? "text-blue-700 dark:text-blue-300" : "text-slate-600 dark:text-slate-300"
+    }`;
 
   return (
     <div className="space-y-6">
-      {/* ── Barra de filtros ───────────────────────────────── */}
-      <Card className="shadow-sm">
-        <CardContent className="space-y-3 p-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Período:
-            </span>
-            <select
-              value={periodo.type}
-              onChange={(e) => {
-                const k = e.target.value as Periodo["type"];
-                if (k === "day") setPeriodo({ type: "day", date: hojeISO() });
-                else if (k === "custom")
-                  setPeriodo({
-                    type: "custom",
-                    inicio:
-                      periodo.type === "custom"
-                        ? periodo.inicio || ""
-                        : adicionarDias(hojeISO(), -6),
-                    fim: periodo.type === "custom" ? periodo.fim || "" : hojeISO(),
-                  });
-                else
-                  setPeriodo({
-                    type: k,
-                    mes: periodo.type === "mes" ? periodo.mes : undefined,
-                  } as Periodo);
-              }}
-              className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-            >
-              <option value="day">Hoje</option>
-              <option value="7">Últimos 7 dias</option>
-              <option value="30">Últimos 30 dias</option>
-              <option value="mes">Mês</option>
-              <option value="custom">Personalizado</option>
-            </select>
-            {periodo.type === "day" && (
-              <input
-                type="date"
-                value={periodo.date || ""}
-                onChange={(e) => setPeriodo({ type: "day", date: e.target.value })}
-                className="h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-              />
-            )}
-            {periodo.type === "mes" && (
-              <select
-                value={periodo.mes || ""}
-                onChange={(e) => setPeriodo({ type: "mes", mes: e.target.value })}
-                className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-              >
-                <option value="">
-                  Mês atual ({new Date().getMonth() + 1}/{new Date().getFullYear()})
-                </option>
-                {mesesDisponiveis.map((m) => (
-                  <option key={m} value={m}>
-                    {formatMesBR(m)}
-                  </option>
+      <div className="space-y-2">
+        <Card className="shadow-sm">
+          <CardContent className="space-y-3 px-4 py-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="flex basis-full flex-col gap-1 sm:basis-auto">
+                <label className={filtroLabelClass(periodoAtivo)} htmlFor="prod-periodo-tipo">
+                  Período
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    id="prod-periodo-tipo"
+                    value={periodo.type}
+                    onChange={(e) => {
+                      const k = e.target.value as Periodo["type"];
+                      if (k === "day") setPeriodo({ type: "day", date: hojeISO() });
+                      else if (k === "custom")
+                        setPeriodo({
+                          type: "custom",
+                          inicio:
+                            periodo.type === "custom"
+                              ? periodo.inicio || ""
+                              : adicionarDias(hojeISO(), -6),
+                          fim: periodo.type === "custom" ? periodo.fim || "" : hojeISO(),
+                        });
+                      else
+                        setPeriodo({
+                          type: k,
+                          mes: periodo.type === "mes" ? periodo.mes : undefined,
+                        } as Periodo);
+                    }}
+                    className={`${filtroSelectClass(periodoAtivo)} w-[80px]`}
+                  >
+                    <option value="day">Hoje</option>
+                    <option value="7">Últimos 7 dias</option>
+                    <option value="30">Últimos 30 dias</option>
+                    <option value="mes">Mês</option>
+                    <option value="custom">Personalizado</option>
+                  </select>
+                  {periodo.type === "day" && (
+                    <input
+                      type="date"
+                      aria-label="Data do período"
+                      value={periodo.date || ""}
+                      onChange={(e) => setPeriodo({ type: "day", date: e.target.value })}
+                      className={`${filtroSelectClass(true)} w-[180px]`}
+                    />
+                  )}
+                  {periodo.type === "mes" && (
+                    <select
+                      aria-label="Mês selecionado"
+                      value={periodo.mes || ""}
+                      onChange={(e) => setPeriodo({ type: "mes", mes: e.target.value })}
+                      className={`${filtroSelectClass(periodoAtivo)} w-[180px]`}
+                    >
+                      <option value="">
+                        Mês atual ({new Date().getMonth() + 1}/{new Date().getFullYear()})
+                      </option>
+                      {mesesDisponiveis.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMesBR(m)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {periodo.type === "custom" && (
+                    <div className="flex basis-full flex-wrap gap-2">
+                      <label className="flex flex-col gap-1 text-[10px] text-slate-500">
+                        De
+                        <input
+                          type="date"
+                          aria-label="Início do período"
+                          value={periodo.inicio || ""}
+                          onChange={(e) =>
+                            setPeriodo({ type: "custom", inicio: e.target.value, fim: periodo.fim })
+                          }
+                          className={`${filtroSelectClass(true)} w-[120px]`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-[10px] text-slate-500">
+                        Até
+                        <input
+                          type="date"
+                          aria-label="Fim do período"
+                          value={periodo.fim || ""}
+                          onChange={(e) =>
+                            setPeriodo({
+                              type: "custom",
+                              inicio: periodo.inicio,
+                              fim: e.target.value,
+                            })
+                          }
+                          className={`${filtroSelectClass(true)} w-[120px]`}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                <label className={filtroLabelClass(!!filtroEquipe)} htmlFor="prod-filtro-equipe">
+                  Equipe
+                </label>
+                <select
+                  id="prod-filtro-equipe"
+                  value={filtroEquipe}
+                  onChange={(e) => setFiltroEquipe(e.target.value)}
+                  className={`${filtroSelectClass(!!filtroEquipe)} w-full sm:w-[220px]`}
+                >
+                  <option value="">Todas</option>
+                  {opcoesEquipe.map((o) => (
+                    <option key={o.chave} value={o.chave}>
+                      {o.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                <label className={filtroLabelClass(!!filtroTecnico)} htmlFor="prod-filtro-tecnico">
+                  Técnico
+                </label>
+                <select
+                  id="prod-filtro-tecnico"
+                  value={filtroTecnico}
+                  onChange={(e) => setFiltroTecnico(e.target.value)}
+                  className={`${filtroSelectClass(!!filtroTecnico)} w-full sm:w-[170px]`}
+                >
+                  <option value="">Todos</option>
+                  {opcoesTecnico.map((o) => (
+                    <option key={o.id} value={String(o.id)}>
+                      {o.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                <label className={filtroLabelClass(!!filtroTipo)} htmlFor="prod-filtro-tipo">
+                  Tipo de OS
+                </label>
+                <select
+                  id="prod-filtro-tipo"
+                  value={filtroTipo}
+                  onChange={(e) => setFiltroTipo(e.target.value)}
+                  className={`${filtroSelectClass(!!filtroTipo)} w-full sm:w-[170px]`}
+                >
+                  <option value="">Todos</option>
+                  {CATEGORIAS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                <label className={filtroLabelClass(!!filtroLocal)} htmlFor="prod-filtro-local">
+                  Local / Elevatória
+                </label>
+                <select
+                  id="prod-filtro-local"
+                  value={filtroLocal}
+                  onChange={(e) => setFiltroLocal(e.target.value)}
+                  className={`${filtroSelectClass(!!filtroLocal)} w-full sm:w-[170px]`}
+                >
+                  <option value="">Todos</option>
+                  {opcoesLocal.map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                <label className={filtroLabelClass(!!filtroStatus)} htmlFor="prod-filtro-status">
+                  Status
+                </label>
+                <select
+                  id="prod-filtro-status"
+                  value={filtroStatus}
+                  onChange={(e) => setFiltroStatus(e.target.value)}
+                  className={`${filtroSelectClass(!!filtroStatus)} w-full sm:w-[130px]`}
+                >
+                  <option value="">Todos</option>
+                  {STATUS_OS.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.rotulo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {filtrosAtivos.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                <span className="text-[11px] font-medium text-slate-500">Filtros ativos:</span>
+                {filtrosAtivos.map((filtro) => (
+                  <button
+                    key={filtro.label}
+                    type="button"
+                    onClick={filtro.limpar}
+                    aria-label={`Remover ${filtro.label}`}
+                    title={`Remover ${filtro.label}`}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-left text-[11px] text-blue-800 transition hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200 dark:hover:bg-blue-900/60"
+                  >
+                    <span className="truncate">{filtro.label}</span>
+                    <X className="h-3 w-3 shrink-0" />
+                  </button>
                 ))}
-              </select>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => {
+                    setFiltroEquipe("");
+                    setFiltroTecnico("");
+                    setFiltroTipo("");
+                    setFiltroLocal("");
+                    setFiltroStatus("");
+                  }}
+                >
+                  Limpar filtros
+                </Button>
+              </div>
             )}
-            {periodo.type === "custom" && (
-              <>
-                <span className="text-xs text-slate-500">de</span>
-                <input
-                  type="date"
-                  value={periodo.inicio || ""}
-                  onChange={(e) =>
-                    setPeriodo({ type: "custom", inicio: e.target.value, fim: periodo.fim })
-                  }
-                  className="h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-                />
-                <span className="text-xs text-slate-500">até</span>
-                <input
-                  type="date"
-                  value={periodo.fim || ""}
-                  onChange={(e) =>
-                    setPeriodo({ type: "custom", inicio: periodo.inicio, fim: e.target.value })
-                  }
-                  className="h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-                />
-              </>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={filtroEquipe}
-              onChange={(e) => setFiltroEquipe(e.target.value)}
-              className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-            >
-              <option value="">Equipe: Todas</option>
-              {opcoesEquipe.map((o) => (
-                <option key={o.chave} value={o.chave}>
-                  {o.nome}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filtroTecnico}
-              onChange={(e) => setFiltroTecnico(e.target.value)}
-              className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-            >
-              <option value="">Técnico: Todos</option>
-              {opcoesTecnico.map((o) => (
-                <option key={o.id} value={String(o.id)}>
-                  {o.nome}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filtroTipo}
-              onChange={(e) => setFiltroTipo(e.target.value)}
-              className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-            >
-              <option value="">Tipo de OS: Todos</option>
-              {CATEGORIAS.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filtroLocal}
-              onChange={(e) => setFiltroLocal(e.target.value)}
-              className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-            >
-              <option value="">Local / Elevatória: Todos</option>
-              {opcoesLocal.map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filtroStatus}
-              onChange={(e) => setFiltroStatus(e.target.value)}
-              className="min-h-7 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
-            >
-              <option value="">Status: Todos</option>
-              {STATUS_OS.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.rotulo}
-                </option>
-              ))}
-            </select>
-            <span className="flex-1" />
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-[11px]"
-              disabled={loading}
-              onClick={() => {
-                setLoading(true);
-                invalidarCacheProdutividade();
-                setRefreshKey((k) => k + 1);
-              }}
-            >
-              {loading ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="mr-1 h-3.5 w-3.5" />
-              )}
-              Atualizar
-            </Button>
-            {mostrarExportacao && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 text-[11px]"
-                disabled={loading || exportando}
-                onClick={() => void exportarOsExecutadas()}
-              >
-                {exportando ? (
-                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                )}
-                Exportar O.S. executadas
-              </Button>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      {erroPeriodo && (
-        <Card className="border-amber-300 bg-amber-50 shadow-sm">
-          <CardContent className="flex flex-wrap items-center gap-2 p-3 text-xs text-amber-800">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>Não foi possível carregar os dados do período: {erroPeriodo}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-auto h-7 text-[11px]"
-              onClick={() => setTentativaPeriodo((n) => n + 1)}
-            >
-              Tentar novamente
-            </Button>
           </CardContent>
         </Card>
-      )}
+      </div>
 
-      {/* ── Controles: comparação cíclica ──────────────────── */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-slate-500">Comparação dos KPIs:</span>
-        {COMPARACOES.map((c, i) => (
-          <Button
-            key={c.id}
-            variant={i === cmpIdx ? "default" : "outline"}
-            size="sm"
-            className={`h-7 text-[11px] ${i === cmpIdx ? "bg-[#0b3a73] hover:bg-[#002d74]" : ""}`}
-            onClick={() => setCmpIdx(i)}
-          >
-            {c.rotulo}
-          </Button>
-        ))}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 w-7 p-0 text-slate-500"
-          title={rotacaoPausada ? "Retomar rotação automática" : "Pausar rotação automática"}
-          onClick={() => setRotacaoPausada((p) => !p)}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold text-slate-600 dark:text-slate-300">
+          Comparação dos KPIs
+        </span>
+        <div
+          role="group"
+          aria-label="Comparação dos KPIs"
+          className="inline-flex max-w-full flex-wrap overflow-hidden rounded-md border border-slate-300 dark:border-slate-600"
         >
-          {rotacaoPausada ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-        </Button>
-        {!rotacaoPausada && (
-          <span className="text-[10px] text-slate-400">alterna a cada {cfg.intervaloKpisSeg}s</span>
+          {COMPARACOES.map((c, i) => (
+            <Button
+              key={c.id}
+              variant="ghost"
+              size="sm"
+              className={`h-8 rounded-none border-r border-slate-200 px-2 text-[10px] last:border-r-0 sm:px-3 sm:text-[11px] dark:border-slate-700 ${
+                i === cmpIdx
+                  ? "bg-[#0b3a73] text-white hover:bg-[#002d74] hover:text-white"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+              onClick={() => setCmpIdx(i)}
+            >
+              {c.rotulo}
+            </Button>
+          ))}
+        </div>
+        <label className="inline-flex w-fit shrink-0 cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+          <input
+            type="checkbox"
+            checked={!rotacaoPausada}
+            onChange={(e) => setRotacaoPausada(!e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300 accent-[#0b3a73] focus:ring-[#1f7ad6]"
+          />
+          Alternar a cada {segundosRotacao}s
+        </label>
+        {!onActionsChange && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8"
+            disabled={loading}
+            onClick={atualizarDashboard}
+          >
+            {loading ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-1 h-3.5 w-3.5" />
+            )}
+            Atualizar
+          </Button>
         )}
         {historicoCarregando && (
           <span className="flex items-center gap-1 text-[10px] text-slate-400">
@@ -1807,6 +1968,35 @@ export function DashboardComparacao({
           </span>
         )}
       </div>
+
+      {erroPeriodo && (
+        <Card className="border-amber-300 bg-amber-50 shadow-sm">
+          <CardContent className="flex flex-wrap items-center gap-2 p-3 text-xs text-amber-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Não foi possível carregar os dados do período: {erroPeriodo}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto h-7 text-[11px]"
+              onClick={() => setTentativaPeriodo((n) => n + 1)}
+            >
+              Tentar novamente
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {avisosConfiguracaoBaixada.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50 shadow-sm dark:border-amber-800 dark:bg-amber-950/30">
+          <CardContent className="flex items-start gap-2 p-3 text-xs text-amber-800 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              A soma da Baixada 1 e 2 está incompleta: {avisosConfiguracaoBaixada.join("; ")}.
+              Configure os valores em Configurações.
+            </span>
+          </CardContent>
+        </Card>
+      )}
 
       {/* ── Alertas ────────────────────────────────────────── */}
       {alertaCorretivas ? (

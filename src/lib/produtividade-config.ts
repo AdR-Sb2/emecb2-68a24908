@@ -1,30 +1,40 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { supabase } from "@/lib/supabase";
+import { supabase } from "./supabase";
+import { BAIXADA_PADRAO, baixadaFilterValues, type Baixada, type SelecaoBaixada } from "./baixada";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
 export type ProdutividadeConfig = {
-  /** Meta mensal de OS por mês. Chave "AAAA-MM" → quantidade esperada. */
+  /** Meta mensal de OS por baixada e mês. Chave `chaveMetaMes(baixada, "AAAA-MM")` → quantidade esperada. */
   metasMensais: Record<string, number>;
-  /** Meta individual (mensal) por colaborador. Chave = id_recurso. */
+  /** Meta individual (mensal) por colaborador. Chave = id_recurso (ID único, sem baixada). */
   metasIndividuais: Record<string, number>;
-  /** Máximo de corretivas esperado no mês (0 = não configurado). */
-  maxCorretivasMes: number;
-  /** Intervalo (segundos) da rotação das comparações dos KPIs. */
+  /** Máximo de corretivas esperado no mês, por baixada (0 = não configurado). */
+  maxCorretivasMes: Record<Baixada, number>;
+  /** Intervalo (segundos) global da rotação das comparações dos KPIs. */
   intervaloKpisSeg: number;
 };
 
 export const CONFIG_PADRAO: ProdutividadeConfig = {
   metasMensais: {},
   metasIndividuais: {},
-  maxCorretivasMes: 0,
+  maxCorretivasMes: { 1: 0, 2: 0 },
   intervaloKpisSeg: 10,
 };
 
 export const OPCOES_INTERVALO_KPI = [5, 10, 15, 20, 30, 60] as const;
 
 export const CONFIG_QUERY_KEY = ["produtividade-config"] as const;
+
+/** Chave de `metasMensais` para uma baixada + mês ("AAAA-MM"). */
+export function chaveMetaMes(baixada: Baixada, mes: string): string {
+  return `${baixada}:${mes}`;
+}
+
+export function metaMensal(config: ProdutividadeConfig, baixada: Baixada, mes: string): number {
+  return Number(config.metasMensais[chaveMetaMes(baixada, mes)]) || 0;
+}
 
 // ─── Classificação de tipo de serviço ─────────────────────────
 
@@ -128,16 +138,23 @@ function agruparPorMes(datas: string[]): Map<string, number> {
 // ─── Metas proporcionais ao período ───────────────────────────
 
 /**
- * Meta total proporcional ao período: para cada mês presente no período,
- * considera (dias do período naquele mês / dias do mês) × meta mensal.
+ * Meta total proporcional ao período: para cada mês presente no período e
+ * cada baixada selecionada, considera (dias do período naquele mês / dias do
+ * mês) × meta mensal. Em "todas" soma Baixada 1 + Baixada 2.
  */
-export function metaProporcional(config: ProdutividadeConfig, datas: string[]): number {
+export function metaProporcional(
+  config: ProdutividadeConfig,
+  datas: string[],
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): number {
   let total = 0;
-  for (const [mes, qtdDias] of agruparPorMes(datas)) {
-    const meta = Number(config.metasMensais[mes]);
-    if (!Number.isFinite(meta) || meta <= 0) continue;
-    const [a, m] = mes.split("-").map(Number);
-    total += meta * (qtdDias / diasNoMes(a, m));
+  for (const baixada of baixadaFilterValues(selecao)) {
+    for (const [mes, qtdDias] of agruparPorMes(datas)) {
+      const meta = metaMensal(config, baixada, mes);
+      if (!Number.isFinite(meta) || meta <= 0) continue;
+      const [a, m] = mes.split("-").map(Number);
+      total += meta * (qtdDias / diasNoMes(a, m));
+    }
   }
   return total;
 }
@@ -167,41 +184,94 @@ export function metaIndividualPeriodo(
 }
 
 /** Meta diária proporcional (meta do período / dias do período). */
-export function metaDiariaProporcional(config: ProdutividadeConfig, datas: string[]): number {
+export function metaDiariaProporcional(
+  config: ProdutividadeConfig,
+  datas: string[],
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): number {
   const dias = contarDiasValidos(datas);
   if (dias === 0) return 0;
-  return metaProporcional(config, datas) / dias;
+  return metaProporcional(config, datas, selecao) / dias;
 }
 
-/** Meta diária de um dia específico (meta mensal / dias do mês). */
-export function metaDiariaDoDia(config: ProdutividadeConfig, dataISO: string): number {
+/** Meta diária de um dia específico (soma das metas mensais / dias do mês). */
+export function metaDiariaDoDia(
+  config: ProdutividadeConfig,
+  dataISO: string,
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): number {
   const mes = chaveMes(dataISO);
-  const meta = Number(config.metasMensais[mes]);
-  if (!Number.isFinite(meta) || meta <= 0) return 0;
   const [a, m] = mes.split("-").map(Number);
-  return meta / diasNoMes(a, m);
+  let soma = 0;
+  for (const baixada of baixadaFilterValues(selecao)) {
+    const meta = metaMensal(config, baixada, mes);
+    if (Number.isFinite(meta) && meta > 0) soma += meta;
+  }
+  return soma / diasNoMes(a, m);
 }
 
-/** Limite de corretivas proporcional ao período. */
-export function limiteCorretivasPeriodo(config: ProdutividadeConfig, datas: string[]): number {
-  if (!config.maxCorretivasMes || config.maxCorretivasMes <= 0) return 0;
+/** Limite de corretivas proporcional ao período (soma das baixadas em "todas"). */
+export function limiteCorretivasPeriodo(
+  config: ProdutividadeConfig,
+  datas: string[],
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): number {
   let total = 0;
-  for (const [mes, qtdDias] of agruparPorMes(datas)) {
-    const [a, m] = mes.split("-").map(Number);
-    total += config.maxCorretivasMes * (qtdDias / diasNoMes(a, m));
+  for (const baixada of baixadaFilterValues(selecao)) {
+    const limite = Number(config.maxCorretivasMes[baixada]);
+    if (!Number.isFinite(limite) || limite <= 0) continue;
+    for (const [mes, qtdDias] of agruparPorMes(datas)) {
+      const [a, m] = mes.split("-").map(Number);
+      total += limite * (qtdDias / diasNoMes(a, m));
+    }
   }
   return total;
 }
 
 /** Limite diário de corretivas (média no período). */
-export function limiteCorretivasDiario(config: ProdutividadeConfig, datas: string[]): number {
+export function limiteCorretivasDiario(
+  config: ProdutividadeConfig,
+  datas: string[],
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): number {
   const dias = contarDiasValidos(datas);
   if (dias === 0) return 0;
-  return limiteCorretivasPeriodo(config, datas) / dias;
+  return limiteCorretivasPeriodo(config, datas, selecao) / dias;
 }
 
-export function temMetaConfigurada(config: ProdutividadeConfig, datas: string[]): boolean {
-  return metaProporcional(config, datas) > 0;
+export function temMetaConfigurada(
+  config: ProdutividadeConfig,
+  datas: string[],
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): boolean {
+  return metaProporcional(config, datas, selecao) > 0;
+}
+
+export type FaltaBaixada = { baixada: Baixada; meses: string[] };
+
+/** Baixadas sem meta mensal em algum mês do período (usado no aviso de "Baixada"). */
+export function faltasMetaMensal(
+  config: ProdutividadeConfig,
+  datas: string[],
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): FaltaBaixada[] {
+  const meses = [...agruparPorMes(datas).keys()];
+  const faltas: FaltaBaixada[] = [];
+  for (const baixada of baixadaFilterValues(selecao)) {
+    const mesesFaltando = meses.filter((mes) => metaMensal(config, baixada, mes) <= 0);
+    if (mesesFaltando.length > 0) faltas.push({ baixada, meses: mesesFaltando });
+  }
+  return faltas;
+}
+
+/** Baixadas sem limite de corretivas configurado (usado no aviso de "Baixada"). */
+export function faltasLimiteCorretivas(
+  config: ProdutividadeConfig,
+  selecao: SelecaoBaixada = BAIXADA_PADRAO,
+): Baixada[] {
+  return baixadaFilterValues(selecao).filter(
+    (baixada) => !(Number(config.maxCorretivasMes[baixada]) > 0),
+  );
 }
 
 // ─── Carga / persistência ─────────────────────────────────────
@@ -212,20 +282,26 @@ function numeroSeguro(valor: unknown, padrao: number): number {
 }
 
 async function carregarConfig(): Promise<ProdutividadeConfig> {
-  const config: ProdutividadeConfig = { ...CONFIG_PADRAO, metasMensais: {}, metasIndividuais: {} };
+  const config: ProdutividadeConfig = {
+    ...CONFIG_PADRAO,
+    metasMensais: {},
+    metasIndividuais: {},
+    maxCorretivasMes: { 1: 0, 2: 0 },
+  };
 
   const [cfgRes, mensaisRes, individuaisRes] = await Promise.all([
     supabase
       .from("field_config")
-      .select("max_corretivas_mes, intervalo_kpis_seg")
+      .select("max_corretivas_mes_b1, max_corretivas_mes_b2, intervalo_kpis_seg")
       .eq("id", 1)
       .maybeSingle(),
-    supabase.from("field_metas_mensais").select("mes, meta"),
+    supabase.from("field_metas_mensais").select("baixada, mes, meta"),
     supabase.from("field_metas_individuais").select("id_recurso, meta"),
   ]);
 
   if (!cfgRes.error && cfgRes.data) {
-    config.maxCorretivasMes = Math.floor(numeroSeguro(cfgRes.data.max_corretivas_mes, 0));
+    config.maxCorretivasMes[1] = Math.floor(numeroSeguro(cfgRes.data.max_corretivas_mes_b1, 0));
+    config.maxCorretivasMes[2] = Math.floor(numeroSeguro(cfgRes.data.max_corretivas_mes_b2, 0));
     config.intervaloKpisSeg = Math.floor(
       numeroSeguro(cfgRes.data.intervalo_kpis_seg, CONFIG_PADRAO.intervaloKpisSeg),
     );
@@ -234,7 +310,10 @@ async function carregarConfig(): Promise<ProdutividadeConfig> {
   if (!mensaisRes.error) {
     for (const row of mensaisRes.data || []) {
       const meta = numeroSeguro(row.meta, 0);
-      if (meta > 0) config.metasMensais[row.mes] = meta;
+      const baixada = Number(row.baixada);
+      if (meta > 0 && (baixada === 1 || baixada === 2)) {
+        config.metasMensais[chaveMetaMes(baixada, row.mes)] = meta;
+      }
     }
   }
 
@@ -277,7 +356,14 @@ export async function salvarConfig(
   const proxima: ProdutividadeConfig = { ...atual, ...patch };
 
   const updates: Record<string, unknown> = {};
-  if (patch.maxCorretivasMes !== undefined) updates.max_corretivas_mes = patch.maxCorretivasMes;
+  if (patch.maxCorretivasMes) {
+    if (patch.maxCorretivasMes[1] !== undefined) {
+      updates.max_corretivas_mes_b1 = Math.max(0, Math.floor(patch.maxCorretivasMes[1]));
+    }
+    if (patch.maxCorretivasMes[2] !== undefined) {
+      updates.max_corretivas_mes_b2 = Math.max(0, Math.floor(patch.maxCorretivasMes[2]));
+    }
+  }
   if (patch.intervaloKpisSeg !== undefined) updates.intervalo_kpis_seg = patch.intervaloKpisSeg;
 
   if (Object.keys(updates).length > 0) {
@@ -292,26 +378,43 @@ export async function salvarConfig(
   }
 
   if (patch.metasMensais) {
-    const existentes = await supabase.from("field_metas_mensais").select("mes");
+    const existentes = await supabase.from("field_metas_mensais").select("baixada, mes");
     if (existentes.error) throw new Error(existentes.error.message);
-    const conhecidos = new Set((existentes.data || []).map((r) => r.mes));
-
-    const linhas = Object.entries(patch.metasMensais)
-      .filter(([, meta]) => Number.isFinite(meta))
-      .map(([mes, meta]) => ({ mes, meta }));
-
-    const remover = [...conhecidos].filter(
-      (mes) => !(mes in patch.metasMensais!) || Number(patch.metasMensais![mes]) <= 0,
+    const parseChave = (chave: string): { baixada: Baixada; mes: string } | null => {
+      const [b, mes] = chave.split(":");
+      if ((b === "1" || b === "2") && mes) return { baixada: Number(b) as Baixada, mes };
+      return null;
+    };
+    const conhecidos = (existentes.data || []).map((r) =>
+      chaveMetaMes(Number(r.baixada) as Baixada, r.mes),
     );
-    if (remover.length > 0) {
-      const { error } = await supabase.from("field_metas_mensais").delete().in("mes", remover);
+
+    const remover = conhecidos
+      .filter((c) => !(c in patch.metasMensais!) || Number(patch.metasMensais![c]) <= 0)
+      .map(parseChave)
+      .filter((p): p is { baixada: Baixada; mes: string } => p !== null);
+    // Delete por par (baixada, mes): nunca apagar a meta da outra baixada.
+    for (const par of remover) {
+      const { error } = await supabase
+        .from("field_metas_mensais")
+        .delete()
+        .eq("baixada", par.baixada)
+        .eq("mes", par.mes);
       if (error) throw new Error(error.message);
     }
-    const gravar = linhas.filter((l) => l.meta > 0);
+
+    const gravar = Object.entries(patch.metasMensais)
+      .map(([chave, meta]) => {
+        const par = parseChave(chave);
+        return par ? { baixada: par.baixada, mes: par.mes, meta: Number(meta) } : null;
+      })
+      .filter((l): l is { baixada: Baixada; mes: string; meta: number } =>
+        Boolean(l && Number.isFinite(l.meta) && l.meta > 0),
+      );
     if (gravar.length > 0) {
       const { error } = await supabase
         .from("field_metas_mensais")
-        .upsert(gravar, { onConflict: "mes" });
+        .upsert(gravar, { onConflict: "baixada,mes" });
       if (error) throw new Error(error.message);
     }
   }

@@ -12,13 +12,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import {
-  CONFIG_PADRAO,
   OPCOES_INTERVALO_KPI,
+  CONFIG_PADRAO,
+  chaveMetaMes,
   diasNoMes,
+  metaMensal,
   useProdutividadeConfig,
   useSalvarConfig,
   type ProdutividadeConfig,
 } from "@/lib/produtividade-config";
+import {
+  BAIXADA_PADRAO,
+  baixadaLabel,
+  baixadaShortLabel,
+  type Baixada,
+  type SelecaoBaixada,
+} from "@/lib/baixada";
 
 const MESES_BR = [
   "Janeiro",
@@ -35,18 +44,21 @@ const MESES_BR = [
   "Dezembro",
 ];
 
-type RecursoRef = { id_recurso: number; nome: string };
+type RecursoRef = { id_recurso: number; nome: string; baixada: Baixada };
 
 export function ConfiguracoesDialog({
   open,
   onOpenChange,
   recursos,
   datasExistentes = [],
+  baixada = BAIXADA_PADRAO,
 }: {
   open: boolean;
   onOpenChange: (aberto: boolean) => void;
   recursos: RecursoRef[];
   datasExistentes?: string[];
+  /** Seleção global do seletor de baixada (1, 2 ou "todas"). */
+  baixada?: SelecaoBaixada;
 }) {
   const { data: config, isLoading } = useProdutividadeConfig();
   const salvar = useSalvarConfig();
@@ -54,7 +66,10 @@ export function ConfiguracoesDialog({
 
   const [metasMensais, setMetasMensais] = useState<Record<string, number>>({});
   const [metasIndividuais, setMetasIndividuais] = useState<Record<string, number>>({});
-  const [maxCorretivas, setMaxCorretivas] = useState(0);
+  const [maxCorretivasMes, setMaxCorretivasMes] = useState<Record<Baixada, number>>({ 1: 0, 2: 0 });
+  const [editBaixada, setEditBaixada] = useState<Baixada>(
+    baixada === 1 || baixada === 2 ? baixada : BAIXADA_PADRAO,
+  );
   const [intervalo, setIntervalo] = useState(10);
   const [ano, setAno] = useState(() => new Date().getFullYear());
   const [busca, setBusca] = useState("");
@@ -65,32 +80,50 @@ export function ConfiguracoesDialog({
     const cfg: ProdutividadeConfig = config || CONFIG_PADRAO;
     setMetasMensais({ ...cfg.metasMensais });
     setMetasIndividuais({ ...cfg.metasIndividuais });
-    setMaxCorretivas(cfg.maxCorretivasMes || 0);
+    setMaxCorretivasMes({ ...cfg.maxCorretivasMes });
+    setEditBaixada(baixada === 1 || baixada === 2 ? baixada : BAIXADA_PADRAO);
     setIntervalo(cfg.intervaloKpisSeg || 10);
     const maisRecente = [...datasExistentes].sort().pop();
     if (maisRecente) setAno(Number(maisRecente.slice(0, 4)) || new Date().getFullYear());
-  }, [open, config, datasExistentes]);
+  }, [open, config, datasExistentes, baixada]);
 
   const recursosFiltrados = useMemo(() => {
     const termo = busca.trim().toLowerCase();
-    const lista = [...recursos].sort((a, b) =>
+    const porBaixada =
+      baixada === "todas" ? recursos : recursos.filter((r) => r.baixada === baixada);
+    const lista = [...porBaixada].sort((a, b) =>
       (a.nome || String(a.id_recurso)).localeCompare(b.nome || String(b.id_recurso), "pt-BR"),
     );
     if (!termo) return lista;
     return lista.filter(
       (r) => String(r.id_recurso).includes(termo) || (r.nome || "").toLowerCase().includes(termo),
     );
-  }, [recursos, busca]);
+  }, [recursos, busca, baixada]);
 
   const metasDoAno = useMemo(() => {
     return Array.from({ length: 12 }, (_, i) => {
-      const chave = `${ano}-${String(i + 1).padStart(2, "0")}`;
-      return { chave, nome: MESES_BR[i], dias: diasNoMes(ano, i + 1) };
+      const mes = `${ano}-${String(i + 1).padStart(2, "0")}`;
+      return {
+        chave: chaveMetaMes(editBaixada, mes),
+        nome: MESES_BR[i],
+        dias: diasNoMes(ano, i + 1),
+      };
     });
-  }, [ano]);
+  }, [ano, editBaixada]);
 
-  const totalMesesAno = metasDoAno.reduce((acc, m) => acc + (metasMensais[m.chave] || 0), 0);
-  const idsSemMeta = recursos.filter((r) => !metasIndividuais[r.id_recurso]);
+  const rascunho: ProdutividadeConfig = {
+    ...CONFIG_PADRAO,
+    metasMensais,
+    metasIndividuais,
+    maxCorretivasMes,
+    intervaloKpisSeg: intervalo,
+  };
+  const totalMesesAno = metasDoAno.reduce(
+    (acc, m) => acc + metaMensal(rascunho, editBaixada, m.chave.slice(3)),
+    0,
+  );
+  const idsSemMeta = recursosFiltrados.filter((r) => !metasIndividuais[r.id_recurso]);
+  const maxCorretivas = maxCorretivasMes[editBaixada] || 0;
 
   const setMetaMes = (chave: string, valor: number) =>
     setMetasMensais((prev) => {
@@ -99,6 +132,9 @@ export function ConfiguracoesDialog({
       else next[chave] = valor;
       return next;
     });
+
+  const setMaxCorretivas = (valor: number) =>
+    setMaxCorretivasMes((prev) => ({ ...prev, [editBaixada]: valor }));
 
   const setMetaId = (id: number, valor: number) =>
     setMetasIndividuais((prev) => {
@@ -114,7 +150,7 @@ export function ConfiguracoesDialog({
       await salvar({
         metasMensais,
         metasIndividuais,
-        maxCorretivasMes: Math.max(0, Math.floor(maxCorretivas)),
+        maxCorretivasMes,
         intervaloKpisSeg: intervalo,
       });
       toast.success("Configurações salvas!", {
@@ -134,6 +170,35 @@ export function ConfiguracoesDialog({
 
   const limiteDiarioPreview =
     maxCorretivas > 0 ? maxCorretivas / (diasNoMes(ano, new Date().getMonth() + 1) || 30) : 0;
+
+  /** Troca B1 | B2: visível em "Baixada" (todas); quando 1 ou 2, edita diretamente a seleção. */
+  const trocaBaixada = (
+    <div className="flex items-center gap-2">
+      {baixada === "todas" ? (
+        <div className="inline-flex rounded-md border border-slate-200 p-0.5 dark:border-slate-700">
+          {([1, 2] as Baixada[]).map((b) => (
+            <button
+              key={b}
+              type="button"
+              onClick={() => setEditBaixada(b)}
+              className={`rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                editBaixada === b
+                  ? "bg-[#0b3a73] text-white"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+              title={baixadaLabel(b)}
+            >
+              {baixadaShortLabel(b)}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <span className="rounded bg-blue-50 px-2 py-1 text-xs font-semibold text-[#0b3a73] dark:bg-blue-950/40 dark:text-blue-200">
+          {baixadaShortLabel(baixada)}
+        </span>
+      )}
+    </div>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -172,33 +237,36 @@ export function ConfiguracoesDialog({
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                      Meta mensal
+                      Meta mensal · {baixadaLabel(editBaixada)}
                     </h3>
                     <p className="text-[11px] text-slate-500">
                       Quantidade esperada de OS no mês. É ela que alimenta a Meta Realizada, os
                       alertas e a linha de meta dos gráficos.
                     </p>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-7 w-7 p-0"
-                      onClick={() => setAno((a) => a - 1)}
-                      aria-label="Ano anterior"
-                    >
-                      ‹
-                    </Button>
-                    <span className="w-12 text-center text-sm font-semibold">{ano}</span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-7 w-7 p-0"
-                      onClick={() => setAno((a) => a + 1)}
-                      aria-label="Próximo ano"
-                    >
-                      ›
-                    </Button>
+                  <div className="flex items-center gap-2">
+                    {trocaBaixada}
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 w-7 p-0"
+                        onClick={() => setAno((a) => a - 1)}
+                        aria-label="Ano anterior"
+                      >
+                        ‹
+                      </Button>
+                      <span className="w-12 text-center text-sm font-semibold">{ano}</span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 w-7 p-0"
+                        onClick={() => setAno((a) => a + 1)}
+                        aria-label="Próximo ano"
+                      >
+                        ›
+                      </Button>
+                    </div>
                   </div>
                 </div>
 
@@ -267,6 +335,11 @@ export function ConfiguracoesDialog({
                       <span className="min-w-0 flex-1 truncate text-xs text-slate-700 dark:text-slate-200">
                         {r.nome || `Recurso ${r.id_recurso}`}
                       </span>
+                      {baixada === "todas" && (
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {baixadaShortLabel(r.baixada)}
+                        </span>
+                      )}
                       <Input
                         type="number"
                         min={0}
@@ -292,9 +365,12 @@ export function ConfiguracoesDialog({
             {/* ── Corretivas ────────────────────────────────── */}
             <TabsContent value="corretivas" className="space-y-4 pt-3">
               <section>
-                <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                  Máximo de corretivas no mês
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Máximo de corretivas no mês · {baixadaLabel(editBaixada)}
+                  </h3>
+                  {trocaBaixada}
+                </div>
                 <p className="text-[11px] text-slate-500">
                   Considera <strong>Corretiva Emergencial + Corretiva Programada</strong>. O limite
                   diário é calculado automaticamente pela quantidade de dias do mês ou do período

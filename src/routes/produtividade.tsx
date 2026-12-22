@@ -29,8 +29,10 @@ import {
   PauseCircle,
   XCircle,
   BarChart3,
+  Download,
   Save,
   Loader2,
+  RefreshCw,
   Plus,
   Trash2,
   Users,
@@ -80,12 +82,13 @@ import {
 import { useEquipeAliases } from "@/hooks/use-equipe-aliases";
 import { toast } from "sonner";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
-import { DashboardComparacao } from "@/components/produtividade-dashboard";
+import { DashboardComparacao, type DashboardActions } from "@/components/produtividade-dashboard";
 import { invalidarCacheProdutividade } from "@/lib/produtividade-cache";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
 import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useBaixada } from "@/lib/baixada-context";
 import {
+  BAIXADA_PADRAO,
   type Baixada,
   type SelecaoBaixada,
   applyBaixadaFilter,
@@ -205,6 +208,7 @@ type FieldRecurso = {
   id: number;
   id_recurso: number;
   nome: string;
+  baixada: Baixada;
 };
 
 // ─── Constants ────────────────────────────────────────────────
@@ -1452,6 +1456,7 @@ function UploadModal({
   onSaved,
   diasExistentes,
   recursosMap,
+  recursosCadastrados,
   baixadaSelecionada,
 }: {
   open: boolean;
@@ -1460,6 +1465,8 @@ function UploadModal({
   /** Dias já cadastrados (para bloquear duplicidade por data+baixada). */
   diasExistentes: FieldDia[];
   recursosMap: Map<number, string>;
+  /** IDs já cadastrados, com a baixada atual de cada técnico. */
+  recursosCadastrados: FieldRecurso[];
   baixadaSelecionada: SelecaoBaixada;
 }) {
   const [step, setStep] = useState<"upload" | "equipes">("upload");
@@ -1797,13 +1804,30 @@ function UploadModal({
         if (error) throw new Error(error.message);
       }
 
-      // Registrar IDs de recurso novos com o próprio ID como nome provisório
+      // Registrar apenas IDs novos, com a baixada do dia importado.
+      // ID já cadastrado não muda de baixada sozinho: apenas avisar se vier da outra.
+      const baixadaAtualPorId = new Map(recursosCadastrados.map((r) => [r.id_recurso, r.baixada]));
+      const divergentes: string[] = [];
       for (const r of recursos) {
-        if (!recursosMap.has(r)) {
-          await supabase
-            .from("field_recursos")
-            .upsert({ id_recurso: r, nome: String(r) }, { onConflict: "id_recurso" });
+        const baixadaAtual = baixadaAtualPorId.get(r);
+        if (baixadaAtual != null) {
+          if (baixadaAtual !== baixadaDestino) {
+            divergentes.push(`${r} (${baixadaShortLabel(baixadaAtual)})`);
+          }
+          continue;
         }
+        const { error } = await supabase
+          .from("field_recursos")
+          .upsert(
+            { id_recurso: r, nome: String(r), baixada: baixadaDestino },
+            { onConflict: "id_recurso" },
+          );
+        if (error) throw new Error(error.message);
+      }
+      if (divergentes.length > 0) {
+        toast.warning(
+          `IDs já cadastrados em outra baixada não foram alterados: ${divergentes.join(", ")}. Ajuste em Gerenciar IDs se desejar movê-los.`,
+        );
       }
 
       createdDiaId = null;
@@ -2589,10 +2613,19 @@ function ProdutividadePage() {
   const [tab, setTab] = useState<"dias" | "dashboard">(() =>
     new URLSearchParams(location.searchStr).get("aba") === "dashboard" ? "dashboard" : "dias",
   );
+  const [dashboardActions, setDashboardActions] = useState<DashboardActions | null>(null);
   const [gerenciarOpen, setGerenciarOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [recursosToSave, setRecursosToSave] = useState<Record<string, string>>({});
+  const [baixadasToSave, setBaixadasToSave] = useState<Record<string, Baixada>>({});
+  const [novoIdBaixada, setNovoIdBaixada] = useState<Baixada>(BAIXADA_PADRAO);
   const [linkToken, setLinkToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (gerenciarOpen) {
+      setNovoIdBaixada(baixadaSelecionadaEhRegistro(baixadaSel) ? baixadaSel : BAIXADA_PADRAO);
+    }
+  }, [gerenciarOpen, baixadaSel]);
 
   useEffect(() => {
     (async () => {
@@ -2764,24 +2797,61 @@ function ProdutividadePage() {
   };
 
   const handleSalvarRecursos = async () => {
-    const entries = Object.entries(recursosToSave).filter(([, nome]) => nome.trim());
-    if (entries.length === 0) return;
+    const recursosPorId = new Map(recursos.map((r) => [r.id_recurso, r]));
+    const alteracoes = recursos.filter((r) => {
+      const nome = recursosToSave[String(r.id_recurso)];
+      const baixada = baixadasToSave[String(r.id_recurso)] ?? r.baixada;
+      return (nome !== undefined && nome.trim() !== r.nome) || baixada !== r.baixada;
+    });
+
+    const novoIdTexto = (recursosToSave["novo_id"] ?? "").trim();
+    const novoNome = (recursosToSave["novo_nome"] ?? "").trim();
+    if (Boolean(novoIdTexto) !== Boolean(novoNome)) {
+      toast.error("Preencha o ID e o nome do novo técnico.");
+      return;
+    }
+
+    let novoRecurso: { id_recurso: number; nome: string; baixada: Baixada } | null = null;
+    if (novoIdTexto && novoNome) {
+      const novoId = Number(novoIdTexto);
+      if (!Number.isSafeInteger(novoId) || novoId <= 0) {
+        toast.error("O ID do técnico deve ser um número inteiro positivo.");
+        return;
+      }
+      if (recursosPorId.has(novoId)) {
+        toast.error("Esse ID já está cadastrado. Edite o técnico na lista existente.");
+        return;
+      }
+      novoRecurso = { id_recurso: novoId, nome: novoNome, baixada: novoIdBaixada };
+    }
+
+    if (alteracoes.length === 0 && !novoRecurso) return;
     try {
-      for (const [idRecurso, nome] of entries) {
-        await supabase
+      for (const recurso of alteracoes) {
+        const { error } = await supabase
           .from("field_recursos")
-          .upsert(
-            { id_recurso: Number(idRecurso), nome: nome.trim() },
-            { onConflict: "id_recurso" },
-          );
+          .update({
+            nome: recursosToSave[String(recurso.id_recurso)]?.trim() || recurso.nome,
+            baixada: baixadasToSave[String(recurso.id_recurso)] ?? recurso.baixada,
+          })
+          .eq("id_recurso", recurso.id_recurso);
+        if (error) throw new Error(error.message);
+      }
+      if (novoRecurso) {
+        const { error } = await supabase.from("field_recursos").insert(novoRecurso);
+        if (error) throw new Error(error.message);
       }
       setRecursosToSave({});
+      setBaixadasToSave({});
       setGerenciarOpen(false);
       invalidarCacheProdutividade();
       await loadDias();
-      toast.success("Nomes salvos! Eles serão aplicados nas próximas importações.");
-    } catch {
-      toast.error("Erro ao salvar nomes.");
+      toast.success("IDs atualizados.");
+    } catch (err) {
+      console.error("Erro ao salvar IDs de recurso:", err);
+      toast.error(
+        "Não foi possível salvar os IDs." + (err instanceof Error ? ` (${err.message})` : ""),
+      );
     }
   };
 
@@ -2876,7 +2946,7 @@ function ProdutividadePage() {
               <BarChart3 className="mr-1 h-3.5 w-3.5" /> Dashboard
             </TabsTrigger>
           </TabsList>
-          {tab === "dias" && (
+          {tab === "dias" ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="outline"
@@ -2897,6 +2967,39 @@ function ProdutividadePage() {
                 className="bg-[#0b3a73] hover:bg-[#002d74]"
               >
                 <Upload className="mr-1 h-4 w-4" /> Adicionar Dia
+              </Button>
+            </div>
+          ) : (
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8"
+                disabled={!dashboardActions || dashboardActions.loading}
+                onClick={() => dashboardActions?.atualizar()}
+              >
+                {dashboardActions?.loading ? (
+                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="mr-1 h-3.5 w-3.5" />
+                )}
+                Atualizar
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8"
+                disabled={
+                  !dashboardActions || dashboardActions.loading || dashboardActions.exportando
+                }
+                onClick={() => dashboardActions?.exportar()}
+              >
+                {dashboardActions?.exportando ? (
+                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="mr-1 h-3.5 w-3.5" />
+                )}
+                Exportar O.S. executadas
               </Button>
             </div>
           )}
@@ -3002,7 +3105,7 @@ function ProdutividadePage() {
 
         <TabsContent value="dashboard">
           <DashboardComparacao
-            mostrarExportacao
+            onActionsChange={setDashboardActions}
             periodoInicial={abrirDashboardDoHub ? "mes" : undefined}
             baixada={baixadaSel}
           />
@@ -3018,6 +3121,7 @@ function ProdutividadePage() {
         }}
         diasExistentes={dias}
         recursosMap={recursosMap}
+        recursosCadastrados={recursos}
         baixadaSelecionada={baixadaSel}
       />
 
@@ -3026,6 +3130,7 @@ function ProdutividadePage() {
         onOpenChange={setConfigOpen}
         recursos={recursos}
         datasExistentes={dias.map((d) => d.data)}
+        baixada={baixadaSel}
       />
 
       <Dialog
@@ -3033,6 +3138,7 @@ function ProdutividadePage() {
         onOpenChange={(v) => {
           if (!v) {
             setRecursosToSave({});
+            setBaixadasToSave({});
             setGerenciarOpen(false);
           }
         }}
@@ -3040,31 +3146,58 @@ function ProdutividadePage() {
         <DialogContent className="max-w-md max-h-[70vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Gerenciar IDs de Recurso</DialogTitle>
+            <DialogDescription>
+              Cada ID identifica um técnico e pertence a uma única baixada.
+            </DialogDescription>
           </DialogHeader>
           <p className="text-xs text-slate-500">
             Atribua um nome a cada ID. Esses nomes aparecerão automaticamente nas próximas
             importações e nos detalhes do dia.
           </p>
+          <SeletorBaixada variant="claro" />
           <div className="space-y-2">
-            {recursos.map((r) => (
-              <div key={r.id_recurso} className="flex items-center gap-2">
-                <span className="w-16 shrink-0 font-mono text-xs text-slate-500">
-                  {r.id_recurso}
-                </span>
-                <Input
-                  value={recursosToSave[r.id_recurso] ?? r.nome}
-                  onChange={(e) =>
-                    setRecursosToSave((prev) => ({
-                      ...prev,
-                      [r.id_recurso]: e.target.value,
-                    }))
-                  }
-                  className="h-8 text-xs"
-                  placeholder="Nome do técnico"
-                />
-              </div>
-            ))}
-            {recursos.length === 0 && (
+            {recursos
+              .filter((r) => baixadaSel === "todas" || r.baixada === baixadaSel)
+              .map((r) => (
+                <div key={r.id_recurso} className="flex items-center gap-2">
+                  <span className="w-16 shrink-0 font-mono text-xs text-slate-500">
+                    {r.id_recurso}
+                  </span>
+                  <Input
+                    value={recursosToSave[r.id_recurso] ?? r.nome}
+                    onChange={(e) =>
+                      setRecursosToSave((prev) => ({
+                        ...prev,
+                        [r.id_recurso]: e.target.value,
+                      }))
+                    }
+                    className="h-8 text-xs"
+                    placeholder="Nome do técnico"
+                  />
+                  <select
+                    aria-label={`Baixada do técnico ${r.id_recurso}`}
+                    value={String(baixadasToSave[String(r.id_recurso)] ?? r.baixada)}
+                    onChange={(e) =>
+                      setBaixadasToSave((prev) => {
+                        const novaBaixada = Number(e.target.value);
+                        if (novaBaixada !== 1 && novaBaixada !== 2) return prev;
+                        return { ...prev, [r.id_recurso]: novaBaixada };
+                      })
+                    }
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="1">B1</option>
+                    <option value="2">B2</option>
+                  </select>
+                  {baixadaSel === "todas" && (
+                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {baixadaShortLabel(r.baixada)}
+                    </span>
+                  )}
+                </div>
+              ))}
+            {recursos.filter((r) => baixadaSel === "todas" || r.baixada === baixadaSel).length ===
+              0 && (
               <p className="text-xs text-slate-400">
                 Nenhum ID cadastrado ainda. Importe um dia primeiro ou cadastre manualmente abaixo.
               </p>
@@ -3088,6 +3221,18 @@ function ProdutividadePage() {
                 className="h-8 flex-1 text-xs"
                 placeholder="Nome do técnico"
               />
+              <select
+                aria-label="Baixada do novo técnico"
+                value={String(novoIdBaixada)}
+                onChange={(e) => {
+                  const novaBaixada = Number(e.target.value);
+                  if (novaBaixada === 1 || novaBaixada === 2) setNovoIdBaixada(novaBaixada);
+                }}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="1">B1</option>
+                <option value="2">B2</option>
+              </select>
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -3095,41 +3240,14 @@ function ProdutividadePage() {
               variant="outline"
               onClick={() => {
                 setRecursosToSave({});
+                setBaixadasToSave({});
                 setGerenciarOpen(false);
               }}
             >
               Cancelar
             </Button>
-            <Button
-              onClick={async () => {
-                const novosNomes: string[] = [];
-                for (const [k, v] of Object.entries(recursosToSave)) {
-                  if (k === "novo_id" || k === "novo_nome") continue;
-                  if (v.trim()) novosNomes.push(`${k}=${v.trim()}`);
-                }
-                const novoId = recursosToSave["novo_id"];
-                const novoNome = recursosToSave["novo_nome"];
-                if (novoId && novoNome) novosNomes.push(`${novoId}=${novoNome}`);
-                if (novosNomes.length > 0) {
-                  try {
-                    for (const pair of novosNomes) {
-                      const [id, nome] = pair.split("=");
-                      await supabase
-                        .from("field_recursos")
-                        .upsert({ id_recurso: Number(id), nome }, { onConflict: "id_recurso" });
-                    }
-                    await loadDias();
-                    setRecursosToSave({});
-                    setGerenciarOpen(false);
-                    toast.success("Nomes salvos!");
-                  } catch {
-                    toast.error("Erro ao salvar nomes.");
-                  }
-                }
-              }}
-              className="bg-[#0b3a73] hover:bg-[#002d74]"
-            >
-              Salvar Nomes
+            <Button onClick={handleSalvarRecursos} className="bg-[#0b3a73] hover:bg-[#002d74]">
+              Salvar
             </Button>
           </div>
         </DialogContent>
