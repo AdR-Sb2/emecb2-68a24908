@@ -2619,12 +2619,15 @@ function ProdutividadePage() {
   const [recursosToSave, setRecursosToSave] = useState<Record<string, string>>({});
   const [baixadasToSave, setBaixadasToSave] = useState<Record<string, Baixada>>({});
   const [novoIdBaixada, setNovoIdBaixada] = useState<Baixada>(BAIXADA_PADRAO);
+  const [buscaRecursos, setBuscaRecursos] = useState("");
   const [linkToken, setLinkToken] = useState<string | null>(null);
+  const gerenciarWasOpen = useRef(false);
 
   useEffect(() => {
-    if (gerenciarOpen) {
+    if (gerenciarOpen && !gerenciarWasOpen.current) {
       setNovoIdBaixada(baixadaSelecionadaEhRegistro(baixadaSel) ? baixadaSel : BAIXADA_PADRAO);
     }
+    gerenciarWasOpen.current = gerenciarOpen;
   }, [gerenciarOpen, baixadaSel]);
 
   useEffect(() => {
@@ -2722,6 +2725,39 @@ function ProdutividadePage() {
     for (const r of recursos) m.set(r.id_recurso, r.nome);
     return m;
   }, [recursos]);
+
+  const recursosVisiveis = useMemo(() => {
+    const termo = buscaRecursos.trim().toLocaleLowerCase("pt-BR");
+    return recursos.filter((recurso) => {
+      const id = String(recurso.id_recurso);
+      const nome = recursosToSave[id] ?? recurso.nome;
+      const baixadaPendente = baixadasToSave[id] ?? recurso.baixada;
+      const alterado =
+        (recursosToSave[id] !== undefined && recursosToSave[id].trim() !== recurso.nome) ||
+        baixadaPendente !== recurso.baixada;
+      const correspondeBaixada =
+        baixadaSel === "todas" ||
+        recurso.baixada === baixadaSel ||
+        (alterado && baixadaPendente === baixadaSel);
+      const correspondeBusca =
+        !termo || id.includes(termo) || nome.toLocaleLowerCase("pt-BR").includes(termo);
+      return correspondeBaixada && correspondeBusca;
+    });
+  }, [recursos, recursosToSave, baixadasToSave, baixadaSel, buscaRecursos]);
+
+  const alteracoesPendentes = useMemo(() => {
+    const alteracoesTecnicos = recursos.filter((recurso) => {
+      const id = String(recurso.id_recurso);
+      const nomeAlterado =
+        recursosToSave[id] !== undefined && recursosToSave[id].trim() !== recurso.nome;
+      const baixadaAlterada = (baixadasToSave[id] ?? recurso.baixada) !== recurso.baixada;
+      return nomeAlterado || baixadaAlterada;
+    }).length;
+    const novoTecnicoPreenchido = Boolean(
+      recursosToSave["novo_id"]?.trim() || recursosToSave["novo_nome"]?.trim(),
+    );
+    return alteracoesTecnicos + Number(novoTecnicoPreenchido);
+  }, [recursos, recursosToSave, baixadasToSave]);
 
   const [editingDia, setEditingDia] = useState<FieldDia | null>(null);
   const [novaData, setNovaData] = useState<string>("");
@@ -3143,99 +3179,155 @@ function ProdutividadePage() {
           }
         }}
       >
-        <DialogContent className="max-w-md max-h-[70vh] overflow-y-auto">
+        <DialogContent className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-[560px] flex-col gap-0 overflow-hidden">
           <DialogHeader>
-            <DialogTitle>Gerenciar IDs de Recurso</DialogTitle>
+            <div className="flex items-center justify-between gap-3">
+              <DialogTitle>Gerenciar IDs de Recurso</DialogTitle>
+              <span className="whitespace-nowrap text-xs text-slate-500">
+                {recursosVisiveis.length} {recursosVisiveis.length === 1 ? "técnico" : "técnicos"}
+              </span>
+            </div>
             <DialogDescription>
-              Cada ID identifica um técnico e pertence a uma única baixada.
+              Cada ID identifica um técnico de uma única baixada. O nome aparece nas importações e
+              nos detalhes do dia.
             </DialogDescription>
           </DialogHeader>
-          <p className="text-xs text-slate-500">
-            Atribua um nome a cada ID. Esses nomes aparecerão automaticamente nas próximas
-            importações e nos detalhes do dia.
-          </p>
-          <SeletorBaixada variant="claro" />
-          <div className="space-y-2">
-            {recursos
-              .filter((r) => baixadaSel === "todas" || r.baixada === baixadaSel)
-              .map((r) => (
-                <div key={r.id_recurso} className="flex items-center gap-2">
-                  <span className="w-16 shrink-0 font-mono text-xs text-slate-500">
-                    {r.id_recurso}
-                  </span>
+          <div className="mt-4 flex flex-nowrap items-center gap-2">
+            <Input
+              value={buscaRecursos}
+              onChange={(e) => setBuscaRecursos(e.target.value)}
+              className="h-9 min-w-0 flex-1"
+              placeholder="Buscar por nome ou ID"
+              aria-label="Buscar técnico por nome ou ID"
+            />
+            <SeletorBaixada
+              variant="claro"
+              className="w-40 shrink-0 [&>div]:w-full [&>div>select]:w-full"
+            />
+          </div>
+
+          <div className="mt-4 grid grid-cols-[64px_minmax(0,1fr)_112px] items-center gap-2 border-b border-slate-200 px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700">
+            <span>ID</span>
+            <span>Nome</span>
+            <span className="text-center">Baixada</span>
+          </div>
+
+          <div className="mt-1 min-h-0 flex-1 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-700">
+            {recursosVisiveis.length === 0 && (
+              <p className="px-3 py-6 text-center text-xs text-slate-400">
+                Nenhum técnico encontrado.
+              </p>
+            )}
+            {recursosVisiveis.map((r) => {
+              const id = String(r.id_recurso);
+              const nomePendente = recursosToSave[id] ?? r.nome;
+              const baixadaPendente = baixadasToSave[id] ?? r.baixada;
+              const alterado =
+                (recursosToSave[id] !== undefined && nomePendente.trim() !== r.nome) ||
+                baixadaPendente !== r.baixada;
+              return (
+                <div
+                  key={r.id_recurso}
+                  className={`grid grid-cols-[64px_minmax(0,1fr)_112px] items-center gap-2 border-b border-slate-100 px-2 py-2 last:border-b-0 dark:border-slate-800 ${
+                    alterado ? "bg-amber-50 dark:bg-amber-950/30" : ""
+                  }`}
+                >
+                  <span className="truncate font-mono text-xs text-slate-500">{r.id_recurso}</span>
                   <Input
-                    value={recursosToSave[r.id_recurso] ?? r.nome}
+                    value={nomePendente}
                     onChange={(e) =>
                       setRecursosToSave((prev) => ({
                         ...prev,
-                        [r.id_recurso]: e.target.value,
+                        [id]: e.target.value,
                       }))
                     }
-                    className="h-8 text-xs"
+                    className="h-8 min-w-0 text-xs"
                     placeholder="Nome do técnico"
+                    aria-label={`Nome do técnico ${r.id_recurso}`}
                   />
-                  <select
+                  <div
+                    className="inline-flex justify-self-center rounded-md border border-slate-200 p-0.5 dark:border-slate-700"
+                    role="group"
                     aria-label={`Baixada do técnico ${r.id_recurso}`}
-                    value={String(baixadasToSave[String(r.id_recurso)] ?? r.baixada)}
-                    onChange={(e) =>
-                      setBaixadasToSave((prev) => {
-                        const novaBaixada = Number(e.target.value);
-                        if (novaBaixada !== 1 && novaBaixada !== 2) return prev;
-                        return { ...prev, [r.id_recurso]: novaBaixada };
-                      })
-                    }
-                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
                   >
-                    <option value="1">B1</option>
-                    <option value="2">B2</option>
-                  </select>
-                  {baixadaSel === "todas" && (
-                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                      {baixadaShortLabel(r.baixada)}
-                    </span>
-                  )}
+                    {([1, 2] as Baixada[]).map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        aria-pressed={baixadaPendente === b}
+                        onClick={() =>
+                          setBaixadasToSave((prev) => {
+                            if (b === r.baixada) {
+                              const next = { ...prev };
+                              delete next[id];
+                              return next;
+                            }
+                            return { ...prev, [id]: b };
+                          })
+                        }
+                        className={`min-w-10 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                          baixadaPendente === b
+                            ? "bg-[#0b3a73] text-white"
+                            : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        B{b}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              ))}
-            {recursos.filter((r) => baixadaSel === "todas" || r.baixada === baixadaSel).length ===
-              0 && (
-              <p className="text-xs text-slate-400">
-                Nenhum ID cadastrado ainda. Importe um dia primeiro ou cadastre manualmente abaixo.
-              </p>
-            )}
-            <div className="flex items-center gap-2 pt-1">
-              <span className="w-16 shrink-0 font-mono text-xs text-slate-500">Novo</span>
-              <Input
-                value={recursosToSave["novo_id"] ?? ""}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setRecursosToSave((prev) => ({ ...prev, novo_id: v }));
-                }}
-                className="h-8 w-20 text-xs"
-                placeholder="ID"
-              />
-              <Input
-                value={recursosToSave["novo_nome"] ?? ""}
-                onChange={(e) =>
-                  setRecursosToSave((prev) => ({ ...prev, novo_nome: e.target.value }))
-                }
-                className="h-8 flex-1 text-xs"
-                placeholder="Nome do técnico"
-              />
-              <select
-                aria-label="Baixada do novo técnico"
-                value={String(novoIdBaixada)}
-                onChange={(e) => {
-                  const novaBaixada = Number(e.target.value);
-                  if (novaBaixada === 1 || novaBaixada === 2) setNovoIdBaixada(novaBaixada);
-                }}
-                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-              >
-                <option value="1">B1</option>
-                <option value="2">B2</option>
-              </select>
-            </div>
+              );
+            })}
+
+            <section className="space-y-2 border-t border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900/70">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Plus className="h-3.5 w-3.5" /> Adicionar técnico
+              </h3>
+              <div className="grid grid-cols-[64px_minmax(0,1fr)_112px] items-center gap-2">
+                <Input
+                  value={recursosToSave["novo_id"] ?? ""}
+                  onChange={(e) =>
+                    setRecursosToSave((prev) => ({ ...prev, novo_id: e.target.value }))
+                  }
+                  className="h-8 min-w-0 text-xs"
+                  placeholder="ID"
+                  aria-label="ID do novo técnico"
+                />
+                <Input
+                  value={recursosToSave["novo_nome"] ?? ""}
+                  onChange={(e) =>
+                    setRecursosToSave((prev) => ({ ...prev, novo_nome: e.target.value }))
+                  }
+                  className="h-8 min-w-0 text-xs"
+                  placeholder="Nome"
+                  aria-label="Nome do novo técnico"
+                />
+                <div
+                  className="inline-flex justify-self-center rounded-md border border-slate-200 p-0.5 dark:border-slate-700"
+                  role="group"
+                  aria-label="Baixada do novo técnico"
+                >
+                  {([1, 2] as Baixada[]).map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      aria-pressed={novoIdBaixada === b}
+                      onClick={() => setNovoIdBaixada(b)}
+                      className={`min-w-10 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        novoIdBaixada === b
+                          ? "bg-[#0b3a73] text-white"
+                          : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      B{b}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <DialogFooter className="mt-4 flex-row items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+            <span className="mr-auto text-xs text-slate-500">{alteracoesPendentes} alterações</span>
             <Button
               variant="outline"
               onClick={() => {
@@ -3246,10 +3338,14 @@ function ProdutividadePage() {
             >
               Cancelar
             </Button>
-            <Button onClick={handleSalvarRecursos} className="bg-[#0b3a73] hover:bg-[#002d74]">
+            <Button
+              onClick={handleSalvarRecursos}
+              disabled={alteracoesPendentes === 0}
+              className="bg-[#0b3a73] hover:bg-[#002d74]"
+            >
               Salvar
             </Button>
-          </div>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
