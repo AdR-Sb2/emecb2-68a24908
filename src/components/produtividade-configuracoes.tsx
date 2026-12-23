@@ -288,7 +288,7 @@ export function ConfiguracoesDialog({
                         value={metasMensais[m.chave] ?? ""}
                         placeholder="—"
                         onChange={(e) => setMetaMes(m.chave, parseInt(e.target.value, 10) || 0)}
-                        className="h-7 w-16 shrink-0 text-center text-xs"
+                        className="h-7 w-24 shrink-0 px-2 text-center text-xs"
                       />
                     </div>
                   ))}
@@ -346,7 +346,7 @@ export function ConfiguracoesDialog({
                         value={metasIndividuais[r.id_recurso] ?? ""}
                         placeholder="—"
                         onChange={(e) => setMetaId(r.id_recurso, parseInt(e.target.value, 10) || 0)}
-                        className="h-7 w-16 shrink-0 text-center text-xs"
+                        className="h-7 w-24 shrink-0 px-2 text-center text-xs"
                       />
                     </div>
                   ))}
