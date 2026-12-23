@@ -1463,7 +1463,6 @@ function UploadModal({
   onClose,
   onSaved,
   diasExistentes,
-  recursosMap: recursosMapInicial,
   baixadaSelecionada,
 }: {
   open: boolean;
@@ -1471,7 +1470,6 @@ function UploadModal({
   onSaved: () => void;
   /** Dias já cadastrados (para bloquear duplicidade por data+baixada). */
   diasExistentes: FieldDia[];
-  recursosMap: Map<number, string>;
   baixadaSelecionada: SelecaoBaixada;
 }) {
   const [step, setStep] = useState<"upload" | "equipes">("upload");
@@ -1481,6 +1479,7 @@ function UploadModal({
   const [recursosImportadosMap, setRecursosImportadosMap] = useState<Map<number, string>>(
     new Map(),
   );
+  const [idsSemCadastro, setIdsSemCadastro] = useState<number[]>([]);
   const [dataDia, setDataDia] = useState<string | null>(null);
   const [equipes, setEquipes] = useState<{ nome: string; tecnicos: number[] }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -1492,11 +1491,11 @@ function UploadModal({
     baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
   );
   const recursosMap = useMemo(() => {
-    const mapa = new Map<number, string>();
-    for (const [id, nome] of recursosMapInicial) mapa.set(Number(id), nome);
-    for (const [id, nome] of recursosImportadosMap) mapa.set(Number(id), nome);
+    const mapa = new Map<string, string>();
+    for (const [id, nome] of recursosImportadosMap) mapa.set(String(id).trim(), nome);
     return mapa;
-  }, [recursosMapInicial, recursosImportadosMap]);
+  }, [recursosImportadosMap]);
+  const nomeRecurso = (id: number) => recursosMap.get(String(id).trim()) || String(id);
   const baixadaImportRef = useRef<Baixada | "">(
     baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
   );
@@ -1609,19 +1608,22 @@ function UploadModal({
 
         const parsed = parseCsvData(rows);
 
-        const { data: recursosCadastrados, error: recursosError } = await supabase
-          .from("field_recursos")
-          .select("id_recurso, nome");
+        const idsPlanilha = [...parsed.recursos];
+        const { data: recursosCadastrados, error: recursosError } =
+          idsPlanilha.length > 0
+            ? await supabase
+                .from("field_recursos")
+                .select("id_recurso, nome")
+                .in("id_recurso", idsPlanilha)
+            : { data: [], error: null };
         if (recursosError)
           throw new Error(`Falha ao carregar nomes dos IDs: ${recursosError.message}`);
-        setRecursosImportadosMap(
-          new Map(
-            (recursosCadastrados || []).map((recurso) => [
-              Number(recurso.id_recurso),
-              recurso.nome,
-            ]),
-          ),
+        const mapaImportado = new Map(
+          (recursosCadastrados || []).map((recurso) => [Number(recurso.id_recurso), recurso.nome]),
         );
+        setRecursosImportadosMap(mapaImportado);
+        const idsEncontrados = new Set([...mapaImportado.keys()].map(String));
+        setIdsSemCadastro(idsPlanilha.filter((id) => !idsEncontrados.has(String(id))));
 
         setAtividades(parsed.atividades);
         setRecursos([...parsed.recursos].sort((a, b) => a - b));
@@ -2007,6 +2009,11 @@ function UploadModal({
                   {atividades.length} atividades, {recursos.length} técnicos
                 </div>
               </div>
+              {idsSemCadastro.length > 0 && (
+                <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                  IDs não encontrados em field_recursos.id_recurso: {idsSemCadastro.join(", ")}
+                </p>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -2028,7 +2035,7 @@ function UploadModal({
                   {unassigned.map((r) => (
                     <div key={r} className="flex items-center gap-1">
                       <Badge variant="outline" className="text-[10px]">
-                        {recursosMap.get(r) || r}
+                        {nomeRecurso(r)}
                       </Badge>
                       <select
                         className="rounded border border-slate-200 px-1 py-0.5 text-[10px]"
@@ -2087,7 +2094,7 @@ function UploadModal({
                         <Badge
                           className={`${getEquipeColor(eqIdx).bg} ${getEquipeColor(eqIdx).text} text-[10px]`}
                         >
-                          {recursosMap.get(r) || r}
+                          {nomeRecurso(r)}
                         </Badge>
                         <label className="flex items-center gap-0.5 text-[9px] text-slate-400">
                           Cap. (h)
@@ -2145,7 +2152,7 @@ function UploadModal({
                         .filter((r) => !eq.tecnicos.includes(r))
                         .map((r) => (
                           <option key={r} value={r}>
-                            {recursosMap.get(r) || r}
+                            {nomeRecurso(r)}
                             {equipes.some((e2, i2) => i2 !== eqIdx && e2.tecnicos.includes(r))
                               ? " (também em outra equipe)"
                               : ""}
@@ -3283,7 +3290,6 @@ function ProdutividadePage() {
           void loadDias();
         }}
         diasExistentes={dias}
-        recursosMap={recursosMap}
         baixadaSelecionada={baixadaSel}
       />
 
