@@ -1492,11 +1492,11 @@ function UploadModal({
     baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
   );
   const recursosMap = useMemo(() => {
-    const mapa = new Map(recursosMapInicial);
-    for (const id of recursos) mapa.delete(id);
-    for (const [id, nome] of recursosImportadosMap) mapa.set(id, nome);
+    const mapa = new Map<number, string>();
+    for (const [id, nome] of recursosMapInicial) mapa.set(Number(id), nome);
+    for (const [id, nome] of recursosImportadosMap) mapa.set(Number(id), nome);
     return mapa;
-  }, [recursos, recursosMapInicial, recursosImportadosMap]);
+  }, [recursosMapInicial, recursosImportadosMap]);
   const baixadaImportRef = useRef<Baixada | "">(
     baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
   );
@@ -1609,19 +1609,19 @@ function UploadModal({
 
         const parsed = parseCsvData(rows);
 
-        const idsRecursos = [...parsed.recursos];
-        if (idsRecursos.length > 0) {
-          const { data, error } = await supabase
-            .from("field_recursos")
-            .select("id_recurso, nome")
-            .in("id_recurso", idsRecursos);
-          if (error) throw new Error(`Falha ao carregar nomes dos IDs: ${error.message}`);
-          setRecursosImportadosMap(
-            new Map((data || []).map((recurso) => [Number(recurso.id_recurso), recurso.nome])),
-          );
-        } else {
-          setRecursosImportadosMap(new Map());
-        }
+        const { data: recursosCadastrados, error: recursosError } = await supabase
+          .from("field_recursos")
+          .select("id_recurso, nome");
+        if (recursosError)
+          throw new Error(`Falha ao carregar nomes dos IDs: ${recursosError.message}`);
+        setRecursosImportadosMap(
+          new Map(
+            (recursosCadastrados || []).map((recurso) => [
+              Number(recurso.id_recurso),
+              recurso.nome,
+            ]),
+          ),
+        );
 
         setAtividades(parsed.atividades);
         setRecursos([...parsed.recursos].sort((a, b) => a - b));
@@ -2784,7 +2784,7 @@ function ProdutividadePage() {
 
   const recursosMap = useMemo(() => {
     const m = new Map<number, string>();
-    for (const r of recursos) m.set(r.id_recurso, r.nome);
+    for (const r of recursos) m.set(Number(r.id_recurso), r.nome);
     return m;
   }, [recursos]);
 
