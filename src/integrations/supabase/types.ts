@@ -97,6 +97,7 @@ export type Database = {
           id: string
           nome_completo: string
           status: string
+          superintendencia: "baixada_1" | "baixada_2" | "baixadas" | null
           ultimo_acesso: string | null
         }
         Insert: {
@@ -106,6 +107,7 @@ export type Database = {
           id: string
           nome_completo: string
           status?: string
+          superintendencia?: "baixada_1" | "baixada_2" | "baixadas" | null
           ultimo_acesso?: string | null
         }
         Update: {
@@ -115,6 +117,7 @@ export type Database = {
           id?: string
           nome_completo?: string
           status?: string
+          superintendencia?: "baixada_1" | "baixada_2" | "baixadas" | null
           ultimo_acesso?: string | null
         }
         Relationships: [

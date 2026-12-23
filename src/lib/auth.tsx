@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase, supabaseConfigSummary } from "./supabase";
 import { clearPermissoesCache } from "./permissoes";
+import type { SuperintendenciaUsuario } from "./baixada";
 import type { User, Session } from "@supabase/supabase-js";
 
 export type Profile = {
@@ -12,6 +13,7 @@ export type Profile = {
   status: "pendente" | "ativo" | "bloqueado";
   criado_em: string | null;
   ultimo_acesso: string | null;
+  superintendencia: SuperintendenciaUsuario | null;
   cargo_nome?: string | null;
   tamanho_pagina_atendimentos?: number | null;
   tema_preferido?: string | null;
@@ -97,6 +99,7 @@ async function carregarPerfil(userId: string, authUser: User | null): Promise<Pr
     status: "pendente",
     criado_em: null,
     ultimo_acesso: null,
+    superintendencia: null,
   };
 }
 

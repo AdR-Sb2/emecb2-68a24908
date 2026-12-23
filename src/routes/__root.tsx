@@ -136,7 +136,12 @@ function ThemeInner() {
   const { user, profile } = useAuth();
   return (
     <TemaProvider userId={user?.id} temaPreferido={profile?.tema_preferido}>
-      <BaixadaProvider>
+      <BaixadaProvider
+        userId={user?.id ?? null}
+        superintendencia={
+          profile && user && profile.id === user.id ? (profile.superintendencia ?? null) : null
+        }
+      >
         <Outlet />
         <div className="fixed bottom-4 right-4 z-50 sm:bottom-5 sm:right-5">
           <ThemeToggle />

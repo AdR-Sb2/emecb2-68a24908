@@ -1,8 +1,17 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation } from "@tanstack/react-router";
 import {
   BAIXADA_PADRAO,
   BAIXADA_STORAGE_KEY,
+  superintendenciaParaSelecaoBaixada,
   type SelecaoBaixada,
   parseSelecaoBaixada,
   rotaSuportaBaixada,
@@ -27,11 +36,34 @@ function lerSelecaoInicial(): SelecaoBaixada {
   }
 }
 
-export function BaixadaProvider({ children }: { children: React.ReactNode }) {
+export function BaixadaProvider({
+  children,
+  userId,
+  superintendencia,
+}: {
+  children: React.ReactNode;
+  userId: string | null;
+  superintendencia: string | null;
+}) {
   const location = useLocation();
   const [selecionada, setSelecionadaState] = useState<SelecaoBaixada>(lerSelecaoInicial);
+  const manualmenteSelecionada = useRef(false);
+  const userIdAtual = useRef(userId);
+
+  useLayoutEffect(() => {
+    if (userIdAtual.current !== userId) {
+      userIdAtual.current = userId;
+      manualmenteSelecionada.current = false;
+    }
+
+    const selecaoDoPerfil = superintendenciaParaSelecaoBaixada(superintendencia);
+    if (selecaoDoPerfil !== null && !manualmenteSelecionada.current) {
+      setSelecionadaState(selecaoDoPerfil);
+    }
+  }, [userId, superintendencia]);
 
   const setSelecionada = (value: SelecaoBaixada) => {
+    manualmenteSelecionada.current = true;
     setSelecionadaState(value);
     try {
       window.localStorage.setItem(BAIXADA_STORAGE_KEY, String(value));
@@ -45,7 +77,10 @@ export function BaixadaProvider({ children }: { children: React.ReactNode }) {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== BAIXADA_STORAGE_KEY) return;
       const next = parseSelecaoBaixada(e.newValue);
-      if (next) setSelecionadaState(next);
+      if (next) {
+        manualmenteSelecionada.current = true;
+        setSelecionadaState(next);
+      }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);

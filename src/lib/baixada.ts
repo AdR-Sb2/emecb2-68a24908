@@ -7,6 +7,31 @@ export type SelecaoBaixada = Baixada | "todas";
 export const BAIXADA_STORAGE_KEY = "produtividade.baixada";
 export const BAIXADA_PADRAO: Baixada = 2;
 
+export const OPCOES_SUPERINTENDENCIA_USUARIO = [
+  { value: "baixada_1", label: "Baixada 1" },
+  { value: "baixada_2", label: "Baixada 2" },
+  { value: "baixadas", label: "Baixadas" },
+] as const;
+
+export type SuperintendenciaUsuario = (typeof OPCOES_SUPERINTENDENCIA_USUARIO)[number]["value"];
+
+export function parseSuperintendenciaUsuario(value: unknown): SuperintendenciaUsuario | null {
+  return OPCOES_SUPERINTENDENCIA_USUARIO.find((option) => option.value === value)?.value ?? null;
+}
+
+export function superintendenciaParaSelecaoBaixada(value: unknown): SelecaoBaixada | null {
+  switch (parseSuperintendenciaUsuario(value)) {
+    case "baixada_1":
+      return 1;
+    case "baixada_2":
+      return 2;
+    case "baixadas":
+      return "todas";
+    default:
+      return null;
+  }
+}
+
 /** Rotas onde o seletor de baixada está habilitado (filtro ativo). */
 export const ROTAS_BAIXADA_HABILITADA = ["/produtividade"] as const;
 

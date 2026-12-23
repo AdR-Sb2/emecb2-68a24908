@@ -20,7 +20,30 @@ import { useAuth } from "../lib/auth";
 import { cargoTemPainel, clearPermissoesCache } from "../lib/permissoes";
 import { acaoSincronizarPermissao, mesclarPermissaoNoCatalogo } from "../lib/admin-permissoes";
 import { CATALOGO_LINK_PUBLICO_PRODUTIVIDADE } from "../lib/produtividade-link";
+import {
+  OPCOES_SUPERINTENDENCIA_USUARIO,
+  parseSuperintendenciaUsuario,
+  type SuperintendenciaUsuario,
+} from "../lib/baixada";
 import { supabase, supabaseConfigSummary } from "../lib/supabase";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export const Route = createFileRoute("/admin")({
   component: AdminPage,
@@ -31,6 +54,7 @@ type ProfileRow = {
   nome_completo: string;
   email: string;
   cargo_id: number | null;
+  superintendencia: SuperintendenciaUsuario | null;
   status: "pendente" | "ativo" | "bloqueado";
   criado_em: string | null;
   ultimo_acesso: string | null;
@@ -62,7 +86,7 @@ type PermissaoRow = {
 
 function AdminPage() {
   const navigate = useNavigate();
-  const { user, profile, loading, signOut } = useAuth();
+  const { user, profile, loading, signOut, refreshProfile } = useAuth();
   const [tab, setTab] = useState<Tab>("usuarios");
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
   const [cargos, setCargos] = useState<CargoRow[]>([]);
@@ -172,8 +196,6 @@ function AdminPage() {
     setLoadingData(false);
   };
 
-  if (loading) return null;
-
   // ---- Ações ----
 
   const approveUser = async (id: string, cargoId: number) => {
@@ -202,6 +224,19 @@ function AdminPage() {
     const { error } = await supabase.from("profiles").update({ cargo_id: cargoId }).eq("id", id);
     if (error) toast.error(error.message);
     else loadData();
+  };
+
+  const updateSuperintendencia = async (
+    id: string,
+    superintendencia: SuperintendenciaUsuario | null,
+  ) => {
+    const { error } = await supabase.from("profiles").update({ superintendencia }).eq("id", id);
+    if (error) toast.error(error.message);
+    else {
+      toast.success("Superintendência atualizada.");
+      if (id === user?.id) await refreshProfile();
+      loadData();
+    }
   };
 
   const deleteUser = async (id: string) => {
@@ -411,6 +446,8 @@ function AdminPage() {
     return true;
   });
 
+  if (loading) return null;
+
   return (
     <div className="min-h-screen bg-white text-slate-900 dark:bg-[#0f172a] dark:text-[#f8fafc]">
       <div className="mx-auto max-w-6xl p-4 md:p-6">
@@ -434,215 +471,219 @@ function AdminPage() {
           </button>
         </div>
 
-        {/* Tabs */}
-        <div className="mb-6 flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-[#1e293b]">
-          {(
-            [
-              { k: "usuarios", label: "Usuários" },
-              { k: "cargos", label: "Cargos" },
-              { k: "paineis", label: "Painéis" },
-            ] as const
-          ).map(({ k, label }) => (
-            <button
-              key={k}
-              onClick={() => setTab(k)}
-              className={`flex-1 rounded-md px-3 py-2 text-sm font-medium transition cursor-pointer ${
-                tab === k
-                  ? "bg-[#0ea5e9] text-white"
-                  : "text-slate-500 hover:text-slate-900 dark:text-[#94a3b8] dark:hover:text-[#f8fafc]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            if (value === "usuarios" || value === "cargos" || value === "paineis") setTab(value);
+          }}
+        >
+          <TabsList className="mb-4 grid w-full grid-cols-3">
+            <TabsTrigger value="usuarios">Usuários</TabsTrigger>
+            <TabsTrigger value="cargos">Cargos</TabsTrigger>
+            <TabsTrigger value="paineis">Painéis</TabsTrigger>
+          </TabsList>
 
-        {loadingData ? (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 className="h-8 w-8 animate-spin text-[#0ea5e9]" />
-          </div>
-        ) : tab === "usuarios" ? (
-          <>
-            {/* Filtros */}
-            <div className="mb-4 flex flex-col flex-wrap gap-3 sm:flex-row sm:items-center">
-              <div className="relative min-w-full flex-1 sm:min-w-[200px]">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-[#64748b]" />
-                <input
-                  type="text"
-                  placeholder="Buscar por nome ou e-mail..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc]"
-                />
-              </div>
-              <select
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc] sm:w-auto"
-              >
-                <option value="TODOS">Todos status</option>
-                <option value="pendente">Pendente</option>
-                <option value="ativo">Ativo</option>
-                <option value="bloqueado">Bloqueado</option>
-              </select>
-              <select
-                value={filterCargo}
-                onChange={(e) => setFilterCargo(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc] sm:w-auto"
-              >
-                <option value="TODOS">Todos cargos</option>
-                {cargos.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nome}
-                  </option>
-                ))}
-              </select>
+          {loadingData ? (
+            <div className="flex items-center justify-center py-20">
+              <Loader2 className="h-8 w-8 animate-spin text-[#0ea5e9]" />
             </div>
-
-            {/* Tabela */}
-            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#334155]">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-100 text-slate-500 dark:bg-[#1e293b] dark:text-[#94a3b8]">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Nome</th>
-                    <th className="px-4 py-3 font-semibold">E-mail</th>
-                    <th className="px-4 py-3 font-semibold">Cargo</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                    <th className="px-4 py-3 font-semibold">Cadastro</th>
-                    <th className="px-4 py-3 font-semibold">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-[#334155]">
-                  {filteredProfiles.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-[#1e293b]/50">
-                      <td className="px-4 py-3">{p.nome_completo}</td>
-                      <td className="px-4 py-3 text-slate-500 dark:text-[#94a3b8]">{p.email}</td>
-                      <td className="px-4 py-3">
-                        <select
-                          value={p.cargo_id ?? ""}
-                          onChange={(e) =>
-                            updateCargo(p.id, e.target.value ? Number(e.target.value) : null)
-                          }
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 outline-none dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
-                        >
-                          <option value="">Sem cargo</option>
-                          {cargos.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.nome}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            p.status === "ativo"
-                              ? "bg-[#10b981]/20 text-[#10b981]"
-                              : p.status === "pendente"
-                                ? "bg-[#f59e0b]/20 text-[#f59e0b]"
-                                : "bg-[#ef4444]/20 text-[#ef4444]"
-                          }`}
-                        >
-                          {p.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-400 dark:text-[#64748b]">
-                        {p.criado_em ? new Date(p.criado_em).toLocaleDateString("pt-BR") : "—"}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1">
-                          {p.status === "pendente" && (
-                            <button
-                              onClick={() => {
-                                const cid = p.cargo_id;
-                                if (!cid) {
-                                  toast.error("Selecione um cargo antes de aprovar.");
-                                  return;
-                                }
-                                approveUser(p.id, cid);
-                              }}
-                              className="rounded bg-[#10b981]/20 px-2 py-1 text-xs font-medium text-[#10b981] hover:bg-[#10b981]/30 cursor-pointer"
-                              title="Aprovar"
-                            >
-                              <UserCheck className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <button
-                            onClick={() => toggleBlock(p.id, p.status)}
-                            className={`rounded px-2 py-1 text-xs font-medium cursor-pointer ${
-                              p.status === "bloqueado"
-                                ? "bg-[#10b981]/20 text-[#10b981] hover:bg-[#10b981]/30"
-                                : "bg-[#ef4444]/20 text-[#ef4444] hover:bg-[#ef4444]/30"
-                            }`}
-                            title={p.status === "bloqueado" ? "Desbloquear" : "Bloquear"}
-                          >
-                            {p.status === "bloqueado" ? (
-                              <UserCheck className="h-3.5 w-3.5" />
-                            ) : (
-                              <UserX className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                          <button
-                            onClick={() => deleteUser(p.id)}
-                            className="rounded bg-red-500/10 px-2 py-1 text-xs font-medium text-red-400 hover:bg-red-500/20 cursor-pointer"
-                            title="Excluir"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        ) : tab === "cargos" ? (
-          <>
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-bold">Cargos</h2>
-              <button
-                onClick={() => {
-                  setShowNewCargo(true);
-                  setEditingCargo(null);
-                  setNewCargoNome("");
-                  setNewCargoDesc("");
-                  setNewCargoPaineis([]);
-                  setNewCargoPermissoes([]);
-                  setExpandedPainelPerms(new Set());
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-3 py-2 text-sm font-medium text-white hover:bg-[#0284c7] cursor-pointer"
-              >
-                <Plus className="h-4 w-4" /> Novo cargo
-              </button>
-            </div>
-
-            <div className="grid gap-3">
-              {cargos.map((c) => (
-                <div
-                  key={c.id}
-                  className="rounded-lg border border-slate-200 bg-white p-4 transition-colors cursor-pointer dark:border-[#334155] dark:bg-[#1e293b] dark:hover:border-[#0ea5e9]"
-                  onClick={() => {
-                    setEditingCargo(c);
-                    setNewCargoNome(c.nome);
-                    setNewCargoDesc(c.descricao);
-                    setNewCargoPaineis(cargoPaineis[c.id] || []);
-                    setNewCargoPermissoes(cargoPermissoes[c.id] || []);
-                    setExpandedPainelPerms(new Set());
-                    setShowNewCargo(true);
-                  }}
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">{c.nome}</h3>
-                      <p className="text-sm text-slate-500 dark:text-[#94a3b8]">
-                        {c.descricao || "Sem descrição"}
-                      </p>
+          ) : (
+            <TabsContent value={tab} className="mt-0">
+              {tab === "usuarios" ? (
+                <>
+                  {/* Filtros */}
+                  <div className="mb-4 flex flex-col flex-wrap gap-3 sm:flex-row sm:items-center">
+                    <div className="relative min-w-full flex-1 sm:min-w-[200px]">
+                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-[#64748b]" />
+                      <input
+                        type="text"
+                        placeholder="Buscar por nome ou e-mail..."
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc]"
+                      />
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
+                    <select
+                      value={filterStatus}
+                      onChange={(e) => setFilterStatus(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc] sm:w-auto"
+                    >
+                      <option value="TODOS">Todos status</option>
+                      <option value="pendente">Pendente</option>
+                      <option value="ativo">Ativo</option>
+                      <option value="bloqueado">Bloqueado</option>
+                    </select>
+                    <select
+                      value={filterCargo}
+                      onChange={(e) => setFilterCargo(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc] sm:w-auto"
+                    >
+                      <option value="TODOS">Todos cargos</option>
+                      {cargos.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nome}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Tabela */}
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#334155]">
+                    <Table className="text-left">
+                      <TableHeader className="bg-slate-100 text-slate-500 dark:bg-[#1e293b] dark:text-[#94a3b8]">
+                        <TableRow>
+                          <TableHead className="px-4 py-3 font-semibold">Nome</TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">E-mail</TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">Cargo</TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">
+                            Superintendência
+                          </TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">Status</TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">Cadastro</TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">Ações</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody className="divide-y divide-slate-200 dark:divide-[#334155]">
+                        {filteredProfiles.map((p) => (
+                          <TableRow
+                            key={p.id}
+                            className="hover:bg-slate-50 dark:hover:bg-[#1e293b]/50"
+                          >
+                            <TableCell className="px-4 py-3">{p.nome_completo}</TableCell>
+                            <TableCell className="px-4 py-3 text-slate-500 dark:text-[#94a3b8]">
+                              {p.email}
+                            </TableCell>
+                            <TableCell className="px-4 py-3">
+                              <select
+                                value={p.cargo_id ?? ""}
+                                onChange={(e) =>
+                                  updateCargo(p.id, e.target.value ? Number(e.target.value) : null)
+                                }
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 outline-none dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                              >
+                                <option value="">Sem cargo</option>
+                                {cargos.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.nome}
+                                  </option>
+                                ))}
+                              </select>
+                            </TableCell>
+                            <TableCell className="px-4 py-3">
+                              <select
+                                value={p.superintendencia ?? ""}
+                                onChange={(e) => {
+                                  const value = e.currentTarget.value;
+                                  const parsed = parseSuperintendenciaUsuario(value);
+                                  if (value && !parsed) {
+                                    toast.error("Superintendência inválida.");
+                                    return;
+                                  }
+                                  void updateSuperintendencia(p.id, parsed);
+                                }}
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 outline-none dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                              >
+                                <option value="">Sem superintendência</option>
+                                {OPCOES_SUPERINTENDENCIA_USUARIO.map((option) => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </TableCell>
+                            <TableCell className="px-4 py-3">
+                              <Badge
+                                variant="outline"
+                                className={`inline-block px-2 py-0.5 text-[11px] font-semibold ${
+                                  p.status === "ativo"
+                                    ? "bg-[#10b981]/20 text-[#10b981]"
+                                    : p.status === "pendente"
+                                      ? "bg-[#f59e0b]/20 text-[#f59e0b]"
+                                      : "bg-[#ef4444]/20 text-[#ef4444]"
+                                }`}
+                              >
+                                {p.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="px-4 py-3 text-xs text-slate-400 dark:text-[#64748b]">
+                              {p.criado_em
+                                ? new Date(p.criado_em).toLocaleDateString("pt-BR")
+                                : "—"}
+                            </TableCell>
+                            <TableCell className="px-4 py-3">
+                              <div className="flex items-center gap-1">
+                                {p.status === "pendente" && (
+                                  <button
+                                    onClick={() => {
+                                      const cid = p.cargo_id;
+                                      if (!cid) {
+                                        toast.error("Selecione um cargo antes de aprovar.");
+                                        return;
+                                      }
+                                      approveUser(p.id, cid);
+                                    }}
+                                    className="rounded bg-[#10b981]/20 px-2 py-1 text-xs font-medium text-[#10b981] hover:bg-[#10b981]/30 cursor-pointer"
+                                    title="Aprovar"
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => toggleBlock(p.id, p.status)}
+                                  className={`rounded px-2 py-1 text-xs font-medium cursor-pointer ${
+                                    p.status === "bloqueado"
+                                      ? "bg-[#10b981]/20 text-[#10b981] hover:bg-[#10b981]/30"
+                                      : "bg-[#ef4444]/20 text-[#ef4444] hover:bg-[#ef4444]/30"
+                                  }`}
+                                  title={p.status === "bloqueado" ? "Desbloquear" : "Bloquear"}
+                                >
+                                  {p.status === "bloqueado" ? (
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <UserX className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  onClick={() => deleteUser(p.id)}
+                                  className="rounded bg-red-500/10 px-2 py-1 text-xs font-medium text-red-400 hover:bg-red-500/20 cursor-pointer"
+                                  title="Excluir"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </>
+              ) : tab === "cargos" ? (
+                <>
+                  <div className="mb-4 flex items-center justify-between">
+                    <h2 className="text-lg font-bold">Cargos</h2>
+                    <button
+                      onClick={() => {
+                        setShowNewCargo(true);
+                        setEditingCargo(null);
+                        setNewCargoNome("");
+                        setNewCargoDesc("");
+                        setNewCargoPaineis([]);
+                        setNewCargoPermissoes([]);
+                        setExpandedPainelPerms(new Set());
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-3 py-2 text-sm font-medium text-white hover:bg-[#0284c7] cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" /> Novo cargo
+                    </button>
+                  </div>
+
+                  <div className="grid gap-3">
+                    {cargos.map((c) => (
+                      <Card
+                        key={c.id}
+                        className="rounded-lg border border-slate-200 bg-white p-4 transition-colors cursor-pointer dark:border-[#334155] dark:bg-[#1e293b] dark:hover:border-[#0ea5e9]"
+                        onClick={() => {
                           setEditingCargo(c);
                           setNewCargoNome(c.nome);
                           setNewCargoDesc(c.descricao);
@@ -651,292 +692,358 @@ function AdminPage() {
                           setExpandedPainelPerms(new Set());
                           setShowNewCargo(true);
                         }}
-                        className="rounded bg-[#0ea5e9]/20 px-2 py-1 text-xs font-medium text-[#0ea5e9] hover:bg-[#0ea5e9]/30 cursor-pointer"
                       >
-                        Editar
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteCargo(c);
-                        }}
-                        className="rounded bg-red-500/10 px-2 py-1 text-xs font-medium text-red-400 hover:bg-red-500/20 cursor-pointer"
-                      >
-                        Excluir
-                      </button>
-                    </div>
+                        <div className="flex items-start justify-between">
+                          <div>
+                            <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">
+                              {c.nome}
+                            </h3>
+                            <p className="text-sm text-slate-500 dark:text-[#94a3b8]">
+                              {c.descricao || "Sem descrição"}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingCargo(c);
+                                setNewCargoNome(c.nome);
+                                setNewCargoDesc(c.descricao);
+                                setNewCargoPaineis(cargoPaineis[c.id] || []);
+                                setNewCargoPermissoes(cargoPermissoes[c.id] || []);
+                                setExpandedPainelPerms(new Set());
+                                setShowNewCargo(true);
+                              }}
+                              className="rounded bg-[#0ea5e9]/20 px-2 py-1 text-xs font-medium text-[#0ea5e9] hover:bg-[#0ea5e9]/30 cursor-pointer"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteCargo(c);
+                              }}
+                              className="rounded bg-red-500/10 px-2 py-1 text-xs font-medium text-red-400 hover:bg-red-500/20 cursor-pointer"
+                            >
+                              Excluir
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {(cargoPaineis[c.id] || []).map((pid) => {
+                            const painel = paineis.find((p) => p.id === pid);
+                            if (!painel) return null;
+                            const permsCount = (cargoPermissoes[c.id] || []).filter((permId) =>
+                              permissoes.some(
+                                (p) => p.id === permId && p.panel_key === painel.chave,
+                              ),
+                            ).length;
+                            return (
+                              <Badge
+                                variant="outline"
+                                key={pid}
+                                className="rounded-full border-transparent bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]"
+                              >
+                                {painel.nome_exibicao}
+                                {permsCount > 0 && (
+                                  <span className="ml-1 text-[10px] text-[#38bdf8]">
+                                    ({permsCount})
+                                  </span>
+                                )}
+                              </Badge>
+                            );
+                          })}
+                        </div>
+                      </Card>
+                    ))}
                   </div>
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {(cargoPaineis[c.id] || []).map((pid) => {
-                      const painel = paineis.find((p) => p.id === pid);
-                      if (!painel) return null;
-                      const permsCount = (cargoPermissoes[c.id] || []).filter((permId) =>
-                        permissoes.some((p) => p.id === permId && p.panel_key === painel.chave),
-                      ).length;
+
+                  {/* Modal Criar/Editar Cargo */}
+                  <Dialog
+                    open={showNewCargo || Boolean(editingCargo)}
+                    onOpenChange={(open) => {
+                      if (!open) {
+                        setShowNewCargo(false);
+                        setEditingCargo(null);
+                      }
+                    }}
+                  >
+                    {showNewCargo || editingCargo ? (
+                      <DialogContent className="max-w-lg border-slate-200 bg-white dark:border-[#334155] dark:bg-[#1e293b]">
+                        <DialogHeader>
+                          <DialogTitle className="text-slate-900 dark:text-[#f8fafc]">
+                            {editingCargo ? "Editar cargo" : "Novo cargo"}
+                          </DialogTitle>
+                        </DialogHeader>
+                        <div className="flex flex-col gap-3">
+                          <div>
+                            <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
+                              Nome
+                            </label>
+                            <input
+                              type="text"
+                              value={newCargoNome}
+                              onChange={(e) => setNewCargoNome(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
+                              Descrição
+                            </label>
+                            <input
+                              type="text"
+                              value={newCargoDesc}
+                              onChange={(e) => setNewCargoDesc(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-2 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
+                              Painéis e permissões
+                            </label>
+                            <div className="grid gap-2">
+                              {paineis.map((p) => {
+                                const painelPerms = getPermsOuGenericas(p.chave);
+                                const expanded = expandedPainelPerms.has(p.id);
+                                return (
+                                  <div
+                                    key={p.id}
+                                    className="rounded-lg border border-slate-200 bg-slate-50 dark:border-[#334155] dark:bg-[#0f172a]"
+                                  >
+                                    <div className="flex items-center gap-2 px-3 py-2">
+                                      <button
+                                        onClick={() => toggleExpandPainelPerms(p.id)}
+                                        className="text-slate-400 hover:text-slate-900 dark:text-[#64748b] dark:hover:text-[#f8fafc] cursor-pointer bg-transparent border-none p-0"
+                                      >
+                                        {expanded ? (
+                                          <ChevronDown className="h-3.5 w-3.5" />
+                                        ) : (
+                                          <ChevronRight className="h-3.5 w-3.5" />
+                                        )}
+                                      </button>
+                                      <input
+                                        type="checkbox"
+                                        checked={newCargoPaineis.includes(p.id)}
+                                        onChange={() => togglePainelCargo(p.id)}
+                                        className="h-4 w-4 accent-[#0ea5e9]"
+                                      />
+                                      <span className="text-sm text-slate-900 dark:text-[#f8fafc]">
+                                        {p.nome_exibicao}
+                                      </span>
+                                    </div>
+                                    {expanded && newCargoPaineis.includes(p.id) && (
+                                      <div className="border-t border-slate-200 px-6 py-2 dark:border-[#334155]">
+                                        {permissoesPorPainel[p.chave]?.length ? (
+                                          <>
+                                            <div className="mb-1 flex items-center gap-2">
+                                              <button
+                                                onClick={() =>
+                                                  selectAllPermissoesPainel(p.chave, true)
+                                                }
+                                                className="text-[10px] font-medium text-[#0ea5e9] hover:text-[#38bdf8] bg-transparent border-none cursor-pointer"
+                                              >
+                                                Marcar todas
+                                              </button>
+                                              <span className="text-slate-300 dark:text-[#334155]">
+                                                |
+                                              </span>
+                                              <button
+                                                onClick={() =>
+                                                  selectAllPermissoesPainel(p.chave, false)
+                                                }
+                                                className="text-[10px] font-medium text-slate-400 hover:text-slate-600 dark:text-[#64748b] dark:hover:text-[#94a3b8] bg-transparent border-none cursor-pointer"
+                                              >
+                                                Desmarcar todas
+                                              </button>
+                                            </div>
+                                            <div className="flex flex-wrap gap-2">
+                                              {painelPerms.map((perm) => {
+                                                const isVirtual = perm.id < 0;
+                                                return (
+                                                  <label
+                                                    key={perm.key}
+                                                    className="flex cursor-pointer items-center gap-1.5"
+                                                  >
+                                                    <input
+                                                      type="checkbox"
+                                                      checked={
+                                                        isVirtual
+                                                          ? false
+                                                          : newCargoPermissoes.includes(perm.id)
+                                                      }
+                                                      onChange={() => {
+                                                        if (isVirtual) {
+                                                          togglePermissaoVirtual(
+                                                            perm.panel_key,
+                                                            perm.label,
+                                                          );
+                                                        } else {
+                                                          togglePermissaoCargo(perm.id);
+                                                        }
+                                                      }}
+                                                      className="h-3.5 w-3.5 accent-[#0ea5e9]"
+                                                    />
+                                                    <Badge
+                                                      variant="outline"
+                                                      className={`px-2 py-1 text-[11px] ${
+                                                        perm.is_generic
+                                                          ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
+                                                          : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
+                                                      }`}
+                                                    >
+                                                      {perm.label}
+                                                    </Badge>
+                                                  </label>
+                                                );
+                                              })}
+                                            </div>
+                                          </>
+                                        ) : (
+                                          <div className="flex flex-wrap gap-2">
+                                            {painelPerms.map((perm) => {
+                                              const isVirtual = perm.id < 0;
+                                              return (
+                                                <label
+                                                  key={perm.key}
+                                                  className="flex cursor-pointer items-center gap-1.5"
+                                                >
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={
+                                                      isVirtual
+                                                        ? false
+                                                        : newCargoPermissoes.includes(perm.id)
+                                                    }
+                                                    onChange={() => {
+                                                      if (isVirtual) {
+                                                        togglePermissaoVirtual(
+                                                          perm.panel_key,
+                                                          perm.label,
+                                                        );
+                                                      } else {
+                                                        togglePermissaoCargo(perm.id);
+                                                      }
+                                                    }}
+                                                    className="h-3.5 w-3.5 accent-[#0ea5e9]"
+                                                  />
+                                                  <Badge
+                                                    variant="outline"
+                                                    className={`px-2 py-1 text-[11px] ${
+                                                      perm.is_generic
+                                                        ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
+                                                        : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
+                                                    }`}
+                                                  >
+                                                    {perm.label}
+                                                  </Badge>
+                                                </label>
+                                              );
+                                            })}
+                                            <p className="w-full text-[10px] text-slate-400 italic pt-1 dark:text-[#64748b]">
+                                              Permissões genéricas. Ao marcar, serão criadas
+                                              automaticamente no banco.
+                                            </p>
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                        <DialogFooter className="mt-4 gap-2">
+                          <button
+                            onClick={() => {
+                              setShowNewCargo(false);
+                              setEditingCargo(null);
+                            }}
+                            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-500 hover:bg-slate-100 dark:border-[#334155] dark:text-[#94a3b8] dark:hover:bg-[#334155] cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            onClick={saveCargo}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0284c7] cursor-pointer"
+                          >
+                            <Save className="h-4 w-4" /> Salvar
+                          </button>
+                        </DialogFooter>
+                      </DialogContent>
+                    ) : null}
+                  </Dialog>
+                </>
+              ) : (
+                /* Painéis tab */
+                <>
+                  <h2 className="mb-4 text-lg font-bold text-slate-900 dark:text-[#f8fafc]">
+                    Painéis do Sistema
+                  </h2>
+                  <div className="grid gap-3">
+                    {paineis.map((p) => {
+                      const panelPerms = permissoesPorPainel[p.chave] || [];
                       return (
-                        <span
-                          key={pid}
-                          className="rounded-full bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]"
+                        <Card
+                          key={p.id}
+                          className="rounded-lg border border-slate-200 bg-white dark:border-[#334155] dark:bg-[#1e293b] p-4"
                         >
-                          {painel.nome_exibicao}
-                          {permsCount > 0 && (
-                            <span className="ml-1 text-[10px] text-[#38bdf8]">({permsCount})</span>
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">
+                                {p.nome_exibicao}
+                              </h3>
+                              <p className="text-xs text-slate-400 dark:text-[#64748b]">
+                                Chave: <code className="text-[#0ea5e9]">{p.chave}</code>
+                              </p>
+                              <p className="text-sm text-slate-500 dark:text-[#94a3b8]">
+                                {p.descricao}
+                              </p>
+                            </div>
+                            <Badge
+                              variant="outline"
+                              className="rounded-full border-transparent bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]"
+                            >
+                              {p.icone}
+                            </Badge>
+                          </div>
+                          {panelPerms.length > 0 && (
+                            <div className="mt-3 border-t border-slate-200 pt-2 dark:border-[#334155]">
+                              <p className="mb-1 text-[11px] font-semibold text-slate-400 dark:text-[#64748b]">
+                                Permissões cadastradas ({panelPerms.length})
+                              </p>
+                              <div className="flex flex-wrap gap-1">
+                                {panelPerms.map((perm) => (
+                                  <Badge
+                                    variant="outline"
+                                    key={perm.id}
+                                    className={`rounded-full px-2 py-0.5 text-[10px] ${
+                                      perm.is_generic
+                                        ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
+                                        : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
+                                    }`}
+                                    title={
+                                      perm.is_generic
+                                        ? "Permissão genérica"
+                                        : "Permissão específica"
+                                    }
+                                  >
+                                    {perm.label}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </div>
                           )}
-                        </span>
+                        </Card>
                       );
                     })}
                   </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Modal Criar/Editar Cargo */}
-            {(showNewCargo || editingCargo) && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-                <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-[#334155] dark:bg-[#1e293b]">
-                  <h2 className="mb-4 text-lg font-bold text-slate-900 dark:text-[#f8fafc]">
-                    {editingCargo ? "Editar cargo" : "Novo cargo"}
-                  </h2>
-                  <div className="flex flex-col gap-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
-                        Nome
-                      </label>
-                      <input
-                        type="text"
-                        value={newCargoNome}
-                        onChange={(e) => setNewCargoNome(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
-                        Descrição
-                      </label>
-                      <input
-                        type="text"
-                        value={newCargoDesc}
-                        onChange={(e) => setNewCargoDesc(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-2 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
-                        Painéis e permissões
-                      </label>
-                      <div className="grid gap-2">
-                        {paineis.map((p) => {
-                          const painelPerms = getPermsOuGenericas(p.chave);
-                          const expanded = expandedPainelPerms.has(p.id);
-                          return (
-                            <div
-                              key={p.id}
-                              className="rounded-lg border border-slate-200 bg-slate-50 dark:border-[#334155] dark:bg-[#0f172a]"
-                            >
-                              <div className="flex items-center gap-2 px-3 py-2">
-                                <button
-                                  onClick={() => toggleExpandPainelPerms(p.id)}
-                                  className="text-slate-400 hover:text-slate-900 dark:text-[#64748b] dark:hover:text-[#f8fafc] cursor-pointer bg-transparent border-none p-0"
-                                >
-                                  {expanded ? (
-                                    <ChevronDown className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <ChevronRight className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                                <input
-                                  type="checkbox"
-                                  checked={newCargoPaineis.includes(p.id)}
-                                  onChange={() => togglePainelCargo(p.id)}
-                                  className="h-4 w-4 accent-[#0ea5e9]"
-                                />
-                                <span className="text-sm text-slate-900 dark:text-[#f8fafc]">
-                                  {p.nome_exibicao}
-                                </span>
-                              </div>
-                              {expanded && newCargoPaineis.includes(p.id) && (
-                                <div className="border-t border-slate-200 px-6 py-2 dark:border-[#334155]">
-                                  {permissoesPorPainel[p.chave]?.length ? (
-                                    <>
-                                      <div className="mb-1 flex items-center gap-2">
-                                        <button
-                                          onClick={() => selectAllPermissoesPainel(p.chave, true)}
-                                          className="text-[10px] font-medium text-[#0ea5e9] hover:text-[#38bdf8] bg-transparent border-none cursor-pointer"
-                                        >
-                                          Marcar todas
-                                        </button>
-                                        <span className="text-slate-300 dark:text-[#334155]">
-                                          |
-                                        </span>
-                                        <button
-                                          onClick={() => selectAllPermissoesPainel(p.chave, false)}
-                                          className="text-[10px] font-medium text-slate-400 hover:text-slate-600 dark:text-[#64748b] dark:hover:text-[#94a3b8] bg-transparent border-none cursor-pointer"
-                                        >
-                                          Desmarcar todas
-                                        </button>
-                                      </div>
-                                      <div className="flex flex-wrap gap-2">
-                                        {painelPerms.map((perm) => {
-                                          const isVirtual = perm.id < 0;
-                                          return (
-                                            <label
-                                              key={perm.key}
-                                              className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 hover:border-[#0ea5e9] dark:border-[#334155] dark:bg-[#1e293b]"
-                                            >
-                                              <input
-                                                type="checkbox"
-                                                checked={
-                                                  isVirtual
-                                                    ? false
-                                                    : newCargoPermissoes.includes(perm.id)
-                                                }
-                                                onChange={() => {
-                                                  if (isVirtual) {
-                                                    togglePermissaoVirtual(
-                                                      perm.panel_key,
-                                                      perm.label,
-                                                    );
-                                                  } else {
-                                                    togglePermissaoCargo(perm.id);
-                                                  }
-                                                }}
-                                                className="h-3.5 w-3.5 accent-[#0ea5e9]"
-                                              />
-                                              <span className="text-[11px] text-slate-600 dark:text-[#cbd5e1]">
-                                                {perm.label}
-                                              </span>
-                                            </label>
-                                          );
-                                        })}
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <div className="flex flex-wrap gap-2">
-                                      {painelPerms.map((perm) => {
-                                        const isVirtual = perm.id < 0;
-                                        return (
-                                          <label
-                                            key={perm.key}
-                                            className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 hover:border-[#0ea5e9] dark:border-[#334155] dark:bg-[#1e293b]"
-                                          >
-                                            <input
-                                              type="checkbox"
-                                              checked={
-                                                isVirtual
-                                                  ? false
-                                                  : newCargoPermissoes.includes(perm.id)
-                                              }
-                                              onChange={() => {
-                                                if (isVirtual) {
-                                                  togglePermissaoVirtual(
-                                                    perm.panel_key,
-                                                    perm.label,
-                                                  );
-                                                } else {
-                                                  togglePermissaoCargo(perm.id);
-                                                }
-                                              }}
-                                              className="h-3.5 w-3.5 accent-[#0ea5e9]"
-                                            />
-                                            <span className="text-[11px] text-slate-600 dark:text-[#cbd5e1]">
-                                              {perm.label}
-                                            </span>
-                                          </label>
-                                        );
-                                      })}
-                                      <p className="w-full text-[10px] text-slate-400 italic pt-1 dark:text-[#64748b]">
-                                        Permissões genéricas. Ao marcar, serão criadas
-                                        automaticamente no banco.
-                                      </p>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex justify-end gap-2">
-                    <button
-                      onClick={() => {
-                        setShowNewCargo(false);
-                        setEditingCargo(null);
-                      }}
-                      className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-500 hover:bg-slate-100 dark:border-[#334155] dark:text-[#94a3b8] dark:hover:bg-[#334155] cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      onClick={saveCargo}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0284c7] cursor-pointer"
-                    >
-                      <Save className="h-4 w-4" /> Salvar
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </>
-        ) : (
-          /* Painéis tab */
-          <>
-            <h2 className="mb-4 text-lg font-bold text-slate-900 dark:text-[#f8fafc]">
-              Painéis do Sistema
-            </h2>
-            <div className="grid gap-3">
-              {paineis.map((p) => {
-                const panelPerms = permissoesPorPainel[p.chave] || [];
-                return (
-                  <div
-                    key={p.id}
-                    className="rounded-lg border border-slate-200 bg-white dark:border-[#334155] dark:bg-[#1e293b] p-4"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">
-                          {p.nome_exibicao}
-                        </h3>
-                        <p className="text-xs text-slate-400 dark:text-[#64748b]">
-                          Chave: <code className="text-[#0ea5e9]">{p.chave}</code>
-                        </p>
-                        <p className="text-sm text-slate-500 dark:text-[#94a3b8]">{p.descricao}</p>
-                      </div>
-                      <span className="rounded-full bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]">
-                        {p.icone}
-                      </span>
-                    </div>
-                    {panelPerms.length > 0 && (
-                      <div className="mt-3 border-t border-slate-200 pt-2 dark:border-[#334155]">
-                        <p className="mb-1 text-[11px] font-semibold text-slate-400 dark:text-[#64748b]">
-                          Permissões cadastradas ({panelPerms.length})
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          {panelPerms.map((perm) => (
-                            <span
-                              key={perm.id}
-                              className={`rounded-full px-2 py-0.5 text-[10px] ${
-                                perm.is_generic
-                                  ? "bg-[#6366f1]/10 text-[#a5b4fc]"
-                                  : "bg-[#0ea5e9]/10 text-[#38bdf8]"
-                              }`}
-                              title={
-                                perm.is_generic ? "Permissão genérica" : "Permissão específica"
-                              }
-                            >
-                              {perm.label}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
+                </>
+              )}
+            </TabsContent>
+          )}
+        </Tabs>
       </div>
     </div>
   );
