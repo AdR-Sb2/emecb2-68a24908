@@ -1463,8 +1463,7 @@ function UploadModal({
   onClose,
   onSaved,
   diasExistentes,
-  recursosMap,
-  recursosCadastrados,
+  recursosMap: recursosMapInicial,
   baixadaSelecionada,
 }: {
   open: boolean;
@@ -1473,14 +1472,15 @@ function UploadModal({
   /** Dias já cadastrados (para bloquear duplicidade por data+baixada). */
   diasExistentes: FieldDia[];
   recursosMap: Map<number, string>;
-  /** IDs já cadastrados, com a baixada atual de cada técnico. */
-  recursosCadastrados: FieldRecurso[];
   baixadaSelecionada: SelecaoBaixada;
 }) {
   const [step, setStep] = useState<"upload" | "equipes">("upload");
   const [isSaving, setIsSaving] = useState(false);
   const [atividades, setAtividades] = useState<Omit<FieldAtividade, "id" | "dia_id">[]>([]);
   const [recursos, setRecursos] = useState<number[]>([]);
+  const [recursosImportadosMap, setRecursosImportadosMap] = useState<Map<number, string>>(
+    new Map(),
+  );
   const [dataDia, setDataDia] = useState<string | null>(null);
   const [equipes, setEquipes] = useState<{ nome: string; tecnicos: number[] }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -1491,6 +1491,12 @@ function UploadModal({
   const [baixadaImport, setBaixadaImport] = useState<Baixada | "">(
     baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
   );
+  const recursosMap = useMemo(() => {
+    const mapa = new Map(recursosMapInicial);
+    for (const id of recursos) mapa.delete(id);
+    for (const [id, nome] of recursosImportadosMap) mapa.set(id, nome);
+    return mapa;
+  }, [recursos, recursosMapInicial, recursosImportadosMap]);
   const baixadaImportRef = useRef<Baixada | "">(
     baixadaSelecionadaEhRegistro(baixadaSelecionada) ? baixadaSelecionada : "",
   );
@@ -1603,6 +1609,20 @@ function UploadModal({
 
         const parsed = parseCsvData(rows);
 
+        const idsRecursos = [...parsed.recursos];
+        if (idsRecursos.length > 0) {
+          const { data, error } = await supabase
+            .from("field_recursos")
+            .select("id_recurso, nome")
+            .in("id_recurso", idsRecursos);
+          if (error) throw new Error(`Falha ao carregar nomes dos IDs: ${error.message}`);
+          setRecursosImportadosMap(
+            new Map((data || []).map((recurso) => [Number(recurso.id_recurso), recurso.nome])),
+          );
+        } else {
+          setRecursosImportadosMap(new Map());
+        }
+
         setAtividades(parsed.atividades);
         setRecursos([...parsed.recursos].sort((a, b) => a - b));
         setDataDia(parsed.data);
@@ -1637,8 +1657,9 @@ function UploadModal({
           [...parsed.recursos].sort((a, b) => a - b),
         );
         setStep("equipes");
-      } catch {
-        setError("Erro ao processar o arquivo. Verifique o formato.");
+      } catch (err) {
+        console.error("Erro ao processar o arquivo de produtividade:", err);
+        setError(err instanceof Error ? err.message : "Erro ao processar o arquivo.");
       }
     },
     [diasExistentes, aplicarPadraoParaBaixada, baixadaSelecionada],
@@ -1701,6 +1722,15 @@ function UploadModal({
     setIsSaving(true);
     let createdDiaId: number | null = null;
     try {
+      const { data: recursosAtuais, error: recursosErr } =
+        recursos.length > 0
+          ? await supabase
+              .from("field_recursos")
+              .select("id_recurso, baixada")
+              .in("id_recurso", recursos)
+          : { data: [], error: null };
+      if (recursosErr) throw new Error(`Falha ao carregar IDs cadastrados: ${recursosErr.message}`);
+
       // Cria o dia. Nunca faz upsert que sobrescreve um dia existente.
       const { data: existente } = await supabase
         .from("field_dias")
@@ -1814,7 +1844,9 @@ function UploadModal({
 
       // Registrar apenas IDs novos, com a baixada do dia importado.
       // ID já cadastrado não muda de baixada sozinho: apenas avisar se vier da outra.
-      const baixadaAtualPorId = new Map(recursosCadastrados.map((r) => [r.id_recurso, r.baixada]));
+      const baixadaAtualPorId = new Map(
+        (recursosAtuais || []).map((r) => [Number(r.id_recurso), Number(r.baixada) as Baixada]),
+      );
       const divergentes: string[] = [];
       for (const r of recursos) {
         const baixadaAtual = baixadaAtualPorId.get(r);
@@ -1828,7 +1860,7 @@ function UploadModal({
           .from("field_recursos")
           .upsert(
             { id_recurso: r, nome: String(r), baixada: baixadaDestino },
-            { onConflict: "id_recurso" },
+            { onConflict: "id_recurso", ignoreDuplicates: true },
           );
         if (error) throw new Error(error.message);
       }
@@ -3252,7 +3284,6 @@ function ProdutividadePage() {
         }}
         diasExistentes={dias}
         recursosMap={recursosMap}
-        recursosCadastrados={recursos}
         baixadaSelecionada={baixadaSel}
       />
 
