@@ -17,7 +17,9 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { useAuth } from "../lib/auth";
-import { cargoTemPainel } from "../lib/permissoes";
+import { cargoTemPainel, clearPermissoesCache } from "../lib/permissoes";
+import { acaoSincronizarPermissao, mesclarPermissaoNoCatalogo } from "../lib/admin-permissoes";
+import { CATALOGO_LINK_PUBLICO_PRODUTIVIDADE } from "../lib/produtividade-link";
 import { supabase, supabaseConfigSummary } from "../lib/supabase";
 
 export const Route = createFileRoute("/admin")({
@@ -136,7 +138,29 @@ function AdminPage() {
       }
       setCargoPaineis(map);
     }
-    if (permsRes.data) setPermissoes(permsRes.data);
+    let catalogoPermissoes: PermissaoRow[] = permsRes.data ?? [];
+    if (
+      acaoSincronizarPermissao(catalogoPermissoes, CATALOGO_LINK_PUBLICO_PRODUTIVIDADE) !==
+      "nenhuma"
+    ) {
+      // Garante que a permissão de link público da Produtividade esteja no catálogo
+      // e apareça/editável na tela de Cargos (sem alterar concessões existentes).
+      const { data, error } = await supabase
+        .from("permissions")
+        .upsert(CATALOGO_LINK_PUBLICO_PRODUTIVIDADE, { onConflict: "key" })
+        .select("*")
+        .single();
+      if (!error && data) {
+        catalogoPermissoes = catalogoPermissoes.some((p) => p.key === data.key)
+          ? catalogoPermissoes.map((p) => (p.key === data.key ? data : p))
+          : [...catalogoPermissoes, data];
+      }
+    }
+    catalogoPermissoes = mesclarPermissaoNoCatalogo(
+      catalogoPermissoes,
+      CATALOGO_LINK_PUBLICO_PRODUTIVIDADE,
+    );
+    setPermissoes(catalogoPermissoes);
     if (cppRes.data) {
       const map: Record<number, number[]> = {};
       for (const row of cppRes.data) {
@@ -210,12 +234,24 @@ function AdminPage() {
           .from("cargo_paineis")
           .insert(newCargoPaineis.map((p) => ({ cargo_id: editingCargo.id, painel_id: p })));
       }
-      await supabase.from("cargo_panel_permissions").delete().eq("cargo_id", editingCargo.id);
+      const delPerms = await supabase
+        .from("cargo_panel_permissions")
+        .delete()
+        .eq("cargo_id", editingCargo.id);
+      if (delPerms.error) {
+        toast.error(delPerms.error.message);
+        return;
+      }
       if (newCargoPermissoes.length) {
-        await supabase
+        const insPerms = await supabase
           .from("cargo_panel_permissions")
           .insert(newCargoPermissoes.map((p) => ({ cargo_id: editingCargo.id, permission_id: p })));
+        if (insPerms.error) {
+          toast.error(insPerms.error.message);
+          return;
+        }
       }
+      clearPermissoesCache();
       toast.success("Cargo atualizado!");
     } else {
       const { data, error } = await supabase
@@ -233,10 +269,15 @@ function AdminPage() {
           .insert(newCargoPaineis.map((p) => ({ cargo_id: data.id, painel_id: p })));
       }
       if (newCargoPermissoes.length) {
-        await supabase
+        const insPerms = await supabase
           .from("cargo_panel_permissions")
           .insert(newCargoPermissoes.map((p) => ({ cargo_id: data.id, permission_id: p })));
+        if (insPerms.error) {
+          toast.error(insPerms.error.message);
+          return;
+        }
       }
+      clearPermissoesCache();
       toast.success("Cargo criado!");
     }
     setEditingCargo(null);

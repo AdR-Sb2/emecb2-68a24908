@@ -72,6 +72,14 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { supabase } from "@/lib/supabase";
+import { useAuth } from "@/lib/auth";
+import { getPermissoesCargo } from "@/lib/permissoes";
+import {
+  caminhoLinkPublicoProdutividade,
+  podeGerenciarLinkProdutividade,
+  resolverBotoesLinkProdutividade,
+  urlLinkPublicoProdutividade,
+} from "@/lib/produtividade-link";
 import {
   equipeChaveFinal,
   equipeRotulo,
@@ -2603,6 +2611,7 @@ function DayDetail({
 
 function ProdutividadePage() {
   const location = useLocation();
+  const { user, profile } = useAuth();
   const abrirDashboardDoHub = new URLSearchParams(location.searchStr).get("aba") === "dashboard";
   const { selecionada: baixadaSel } = useBaixada();
   const [dias, setDias] = useState<FieldDia[]>([]);
@@ -2621,6 +2630,8 @@ function ProdutividadePage() {
   const [novoIdBaixada, setNovoIdBaixada] = useState<Baixada>(BAIXADA_PADRAO);
   const [buscaRecursos, setBuscaRecursos] = useState("");
   const [linkToken, setLinkToken] = useState<string | null>(null);
+  const [podeGerenciarLink, setPodeGerenciarLink] = useState(false);
+  const [confirmarExcluirLink, setConfirmarExcluirLink] = useState(false);
   const gerenciarWasOpen = useRef(false);
 
   useEffect(() => {
@@ -2645,9 +2656,25 @@ function ProdutividadePage() {
     })();
   }, []);
 
+  useEffect(() => {
+    if (!profile?.cargo_id) {
+      setPodeGerenciarLink(false);
+      return;
+    }
+    let ativo = true;
+    (async () => {
+      const perms = await getPermissoesCargo(profile.cargo_id, user?.id);
+      if (ativo) setPodeGerenciarLink(podeGerenciarLinkProdutividade(perms));
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, [profile?.cargo_id, user?.id]);
+
   const gerarLinkPublico = async () => {
+    if (!podeGerenciarLink) return;
     const token = crypto.randomUUID();
-    const url = `${window.location.origin}/produtividade/publico/${token}`;
+    const url = urlLinkPublicoProdutividade(token, window.location.origin);
     try {
       await supabase
         .from("field_config")
@@ -2667,6 +2694,7 @@ function ProdutividadePage() {
   };
 
   const revogarLinkPublico = async () => {
+    if (!podeGerenciarLink) return;
     try {
       await supabase.from("field_config").update({ link_publico_token: null }).eq("id", 1);
       setLinkToken(null);
@@ -2676,6 +2704,8 @@ function ProdutividadePage() {
       toast.error("Não foi possível revogar o link.");
     }
   };
+
+  const botoesLink = resolverBotoesLinkProdutividade(podeGerenciarLink, linkToken);
 
   const loadDias = useCallback(async () => {
     setLoading(true);
@@ -2762,6 +2792,7 @@ function ProdutividadePage() {
   const [editingDia, setEditingDia] = useState<FieldDia | null>(null);
   const [novaData, setNovaData] = useState<string>("");
   const [deletingDia, setDeletingDia] = useState<FieldDia | null>(null);
+  const [deletingRecurso, setDeletingRecurso] = useState<FieldRecurso | null>(null);
 
   const openEditDia = (d: FieldDia) => {
     setNovaData(d.data);
@@ -2829,6 +2860,38 @@ function ProdutividadePage() {
       await loadDias();
     } catch (err) {
       toast.error(String(err));
+    }
+  };
+
+  const handleExcluirRecurso = async () => {
+    if (!deletingRecurso) return;
+    const id = String(deletingRecurso.id_recurso);
+    try {
+      const { error } = await supabase
+        .from("field_recursos")
+        .delete()
+        .eq("id_recurso", deletingRecurso.id_recurso);
+      if (error) throw new Error(error.message);
+
+      setRecursosToSave((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setBaixadasToSave((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setDeletingRecurso(null);
+      invalidarCacheProdutividade();
+      await loadDias();
+      toast.success(`Técnico ${id} excluído.`);
+    } catch (err) {
+      console.error("Erro ao excluir técnico:", err);
+      toast.error(
+        "Não foi possível excluir o técnico." + (err instanceof Error ? ` (${err.message})` : ""),
+      );
     }
   };
 
@@ -2949,22 +3012,54 @@ function ProdutividadePage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <SeletorBaixada habilitado variant="header" />
-            {linkToken ? (
+            {botoesLink.modo === "gerenciar" ? (
+              <>
+                <Button
+                  variant="outline"
+                  disabled={!botoesLink.podeExcluir}
+                  onClick={() => setConfirmarExcluirLink(true)}
+                  className="border-white/30 bg-white/10 text-white hover:bg-white/20"
+                  title={
+                    botoesLink.podeExcluir ? "Excluir o link público atual" : "Nenhum link ativo"
+                  }
+                >
+                  <Link2Off className="mr-1 h-4 w-4" /> Excluir link
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={!botoesLink.podeCriar}
+                  onClick={gerarLinkPublico}
+                  className="border-white/30 bg-white/10 text-white hover:bg-white/20"
+                  title={
+                    botoesLink.podeCriar ? "Criar um novo link público" : "Já existe um link ativo"
+                  }
+                >
+                  <Share2 className="mr-1 h-4 w-4" /> Criar Link
+                </Button>
+              </>
+            ) : botoesLink.podeAcessar && linkToken ? (
               <Button
+                asChild
                 variant="outline"
-                onClick={revogarLinkPublico}
                 className="border-white/30 bg-white/10 text-white hover:bg-white/20"
-                title="Este é o link público atual; clique para revogar."
+                title="Abrir o link público em nova aba"
               >
-                <Link2Off className="mr-1 h-4 w-4" /> Link Ativo
+                <a
+                  href={caminhoLinkPublicoProdutividade(linkToken)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Link2 className="mr-1 h-4 w-4" /> Acessar link
+                </a>
               </Button>
             ) : (
               <Button
                 variant="outline"
-                onClick={gerarLinkPublico}
+                disabled
                 className="border-white/30 bg-white/10 text-white hover:bg-white/20"
+                title="Nenhum link disponível"
               >
-                <Share2 className="mr-1 h-4 w-4" /> Link
+                <Link2 className="mr-1 h-4 w-4" /> Nenhum link disponível
               </Button>
             )}
             <NavVoltarHome />
@@ -3206,10 +3301,11 @@ function ProdutividadePage() {
             />
           </div>
 
-          <div className="mt-4 grid grid-cols-[64px_minmax(0,1fr)_112px] items-center gap-2 border-b border-slate-200 px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700">
+          <div className="mt-4 grid grid-cols-[64px_minmax(0,1fr)_112px_32px] items-center gap-2 border-b border-slate-200 px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700">
             <span>ID</span>
             <span>Nome</span>
             <span className="text-center">Baixada</span>
+            <span aria-hidden="true" />
           </div>
 
           <div className="mt-1 min-h-0 flex-1 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-700">
@@ -3228,7 +3324,7 @@ function ProdutividadePage() {
               return (
                 <div
                   key={r.id_recurso}
-                  className={`grid grid-cols-[64px_minmax(0,1fr)_112px] items-center gap-2 border-b border-slate-100 px-2 py-2 last:border-b-0 dark:border-slate-800 ${
+                  className={`grid grid-cols-[64px_minmax(0,1fr)_112px_32px] items-center gap-2 border-b border-slate-100 px-2 py-2 last:border-b-0 dark:border-slate-800 ${
                     alterado ? "bg-amber-50 dark:bg-amber-950/30" : ""
                   }`}
                 >
@@ -3275,6 +3371,17 @@ function ProdutividadePage() {
                       </button>
                     ))}
                   </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/40"
+                    aria-label={`Excluir técnico ${r.id_recurso}`}
+                    title="Excluir técnico"
+                    onClick={() => setDeletingRecurso(r)}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
                 </div>
               );
             })}
@@ -3349,6 +3456,30 @@ function ProdutividadePage() {
         </DialogContent>
       </Dialog>
 
+      <AlertDialog
+        open={!!deletingRecurso}
+        onOpenChange={(open) => !open && setDeletingRecurso(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Excluir técnico?</AlertDialogTitle>
+            <AlertDialogDescription>
+              O cadastro do ID {deletingRecurso?.id_recurso} — {deletingRecurso?.nome} será
+              removido. As atividades históricas serão mantidas, mas poderão exibir apenas o ID.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-red-600 text-white hover:bg-red-700"
+              onClick={handleExcluirRecurso}
+            >
+              <Trash2 className="mr-1 h-4 w-4" /> Excluir
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Editar data do dia */}
       <Dialog open={!!editingDia} onOpenChange={(v) => !v && setEditingDia(null)}>
         <DialogContent className="max-w-sm">
@@ -3390,6 +3521,31 @@ function ProdutividadePage() {
               onClick={handleExcluirDia}
             >
               <Trash2 className="mr-1 h-4 w-4" /> Excluir
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Confirmar exclusão do link público */}
+      <AlertDialog open={confirmarExcluirLink} onOpenChange={setConfirmarExcluirLink}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Excluir link público?</AlertDialogTitle>
+            <AlertDialogDescription>
+              O link compartilhável atual deixará de funcionar. Você poderá criar um novo link
+              depois.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-red-600 text-white hover:bg-red-700"
+              onClick={() => {
+                setConfirmarExcluirLink(false);
+                void revogarLinkPublico();
+              }}
+            >
+              <Link2Off className="mr-1 h-4 w-4" /> Excluir link
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
