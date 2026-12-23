@@ -5,8 +5,9 @@ import {
   Shield,
   ArrowLeft,
   Loader2,
-  Check,
-  X,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Search,
   UserCheck,
   UserX,
@@ -28,13 +29,7 @@ import {
 import { supabase, supabaseConfigSummary } from "../lib/supabase";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Table,
   TableBody,
@@ -75,6 +70,7 @@ type PainelRow = {
 };
 
 type Tab = "usuarios" | "cargos" | "paineis";
+type UserSortColumn = "nome_completo" | "status" | "criado_em";
 
 type PermissaoRow = {
   id: number;
@@ -100,6 +96,12 @@ function AdminPage() {
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState<string>("TODOS");
   const [filterCargo, setFilterCargo] = useState<string>("TODOS");
+  const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(new Set());
+  const [batchCargoId, setBatchCargoId] = useState("");
+  const [userSort, setUserSort] = useState<{
+    column: UserSortColumn;
+    direction: "asc" | "desc";
+  }>({ column: "criado_em", direction: "desc" });
 
   // Edição de cargos
   const [editingCargo, setEditingCargo] = useState<CargoRow | null>(null);
@@ -109,6 +111,9 @@ function AdminPage() {
   const [newCargoPermissoes, setNewCargoPermissoes] = useState<number[]>([]);
   const [expandedPainelPerms, setExpandedPainelPerms] = useState<Set<number>>(new Set());
   const [showNewCargo, setShowNewCargo] = useState(false);
+  const [cargoModeloId, setCargoModeloId] = useState("");
+  const [permissionSearch, setPermissionSearch] = useState("");
+  const [painelSearch, setPainelSearch] = useState("");
 
   useEffect(() => {
     if (loading) return;
@@ -206,7 +211,11 @@ function AdminPage() {
     if (error) toast.error(error.message);
     else {
       toast.success("Usuário aprovado!");
-      loadData();
+      setProfiles((prev) =>
+        prev.map((profileRow) =>
+          profileRow.id === id ? { ...profileRow, status: "ativo", cargo_id: cargoId } : profileRow,
+        ),
+      );
     }
   };
 
@@ -216,14 +225,25 @@ function AdminPage() {
     if (error) toast.error(error.message);
     else {
       toast.success(newStatus === "bloqueado" ? "Usuário bloqueado!" : "Usuário desbloqueado!");
-      loadData();
+      setProfiles((prev) =>
+        prev.map((profileRow) =>
+          profileRow.id === id ? { ...profileRow, status: newStatus } : profileRow,
+        ),
+      );
     }
   };
 
   const updateCargo = async (id: string, cargoId: number | null) => {
     const { error } = await supabase.from("profiles").update({ cargo_id: cargoId }).eq("id", id);
     if (error) toast.error(error.message);
-    else loadData();
+    else {
+      setProfiles((prev) =>
+        prev.map((profileRow) =>
+          profileRow.id === id ? { ...profileRow, cargo_id: cargoId } : profileRow,
+        ),
+      );
+      toast.success("Cargo atualizado.");
+    }
   };
 
   const updateSuperintendencia = async (
@@ -234,9 +254,35 @@ function AdminPage() {
     if (error) toast.error(error.message);
     else {
       toast.success("Superintendência atualizada.");
+      setProfiles((prev) =>
+        prev.map((profileRow) =>
+          profileRow.id === id ? { ...profileRow, superintendencia } : profileRow,
+        ),
+      );
       if (id === user?.id) await refreshProfile();
-      loadData();
     }
+  };
+
+  const applyBulkProfileUpdate = async (
+    patch: Partial<Pick<ProfileRow, "status" | "cargo_id">>,
+    confirmation: string,
+    successMessage: string,
+  ) => {
+    const ids = Array.from(selectedProfiles);
+    if (!ids.length || !confirm(confirmation)) return;
+    const { error } = await supabase.from("profiles").update(patch).in("id", ids);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    setProfiles((prev) =>
+      prev.map((profileRow) =>
+        selectedProfiles.has(profileRow.id) ? { ...profileRow, ...patch } : profileRow,
+      ),
+    );
+    setSelectedProfiles(new Set());
+    setBatchCargoId("");
+    toast.success(successMessage);
   };
 
   const deleteUser = async (id: string) => {
@@ -322,14 +368,16 @@ function AdminPage() {
     setNewCargoPaineis([]);
     setNewCargoPermissoes([]);
     setExpandedPainelPerms(new Set());
+    setCargoModeloId("");
+    setPermissionSearch("");
     loadData();
   };
 
   const deleteCargo = async (cargo: CargoRow) => {
-    const inUse = profiles.some((p) => p.cargo_id === cargo.id);
-    if (inUse) {
+    const usuariosVinculados = profiles.filter((p) => p.cargo_id === cargo.id).length;
+    if (usuariosVinculados > 0) {
       toast.error(
-        "Este cargo está atribuído a um ou mais usuários. Reatribua-os antes de excluir.",
+        `Não é possível excluir: este cargo está vinculado a ${usuariosVinculados} usuário${usuariosVinculados === 1 ? "" : "s"}. Reatribua-os antes de excluir.`,
       );
       return;
     }
@@ -340,6 +388,48 @@ function AdminPage() {
       toast.success("Cargo excluído!");
       loadData();
     }
+  };
+
+  const abrirNovoCargo = () => {
+    setShowNewCargo(true);
+    setEditingCargo(null);
+    setCargoModeloId("");
+    setNewCargoNome("");
+    setNewCargoDesc("");
+    setNewCargoPaineis([]);
+    setNewCargoPermissoes([]);
+    setExpandedPainelPerms(new Set());
+    setPermissionSearch("");
+  };
+
+  const abrirEdicaoCargo = (cargo: CargoRow) => {
+    setEditingCargo(cargo);
+    setCargoModeloId("");
+    setNewCargoNome(cargo.nome);
+    setNewCargoDesc(cargo.descricao);
+    setNewCargoPaineis(cargoPaineis[cargo.id] || []);
+    setNewCargoPermissoes(cargoPermissoes[cargo.id] || []);
+    setExpandedPainelPerms(new Set());
+    setPermissionSearch("");
+    setShowNewCargo(true);
+  };
+
+  const duplicarCargo = (cargoId: string) => {
+    setCargoModeloId(cargoId);
+    if (!cargoId) {
+      setNewCargoNome("");
+      setNewCargoDesc("");
+      setNewCargoPaineis([]);
+      setNewCargoPermissoes([]);
+      return;
+    }
+    const modelo = cargos.find((cargo) => String(cargo.id) === cargoId);
+    if (!modelo) return;
+    setNewCargoNome(`Cópia de ${modelo.nome}`);
+    setNewCargoDesc(modelo.descricao);
+    setNewCargoPaineis(cargoPaineis[modelo.id] || []);
+    setNewCargoPermissoes(cargoPermissoes[modelo.id] || []);
+    setExpandedPainelPerms(new Set());
   };
 
   const togglePainelCargo = (painelId: number) => {
@@ -434,17 +524,58 @@ function AdminPage() {
     });
   };
 
-  const filteredProfiles = profiles.filter((p) => {
-    if (filterStatus !== "TODOS" && p.status !== filterStatus) return false;
-    if (filterCargo !== "TODOS" && p.cargo_id !== Number(filterCargo)) return false;
-    if (
-      search &&
-      !p.nome_completo.toLowerCase().includes(search.toLowerCase()) &&
-      !p.email.toLowerCase().includes(search.toLowerCase())
-    )
-      return false;
-    return true;
-  });
+  const selectAllPermissoesCargo = (add: boolean) => {
+    setNewCargoPaineis(add ? paineis.map((painel) => painel.id) : []);
+    setNewCargoPermissoes(
+      add ? permissoes.filter((permission) => permission.id > 0).map((p) => p.id) : [],
+    );
+  };
+
+  const filteredProfiles = useMemo(
+    () =>
+      profiles.filter((p) => {
+        if (filterStatus !== "TODOS" && p.status !== filterStatus) return false;
+        if (filterCargo !== "TODOS" && p.cargo_id !== Number(filterCargo)) return false;
+        if (
+          search &&
+          !p.nome_completo.toLowerCase().includes(search.toLowerCase()) &&
+          !p.email.toLowerCase().includes(search.toLowerCase())
+        )
+          return false;
+        return true;
+      }),
+    [profiles, filterStatus, filterCargo, search],
+  );
+
+  const sortedProfiles = useMemo(() => {
+    const sorted = [...filteredProfiles];
+    sorted.sort((a, b) => {
+      const comparison =
+        userSort.column === "criado_em"
+          ? (a.criado_em ?? "").localeCompare(b.criado_em ?? "")
+          : a[userSort.column].localeCompare(b[userSort.column], "pt-BR");
+      return userSort.direction === "asc" ? comparison : -comparison;
+    });
+    return sorted;
+  }, [filteredProfiles, userSort]);
+
+  const ordenarUsuariosPor = (column: UserSortColumn) => {
+    setUserSort((current) => ({
+      column,
+      direction: current.column === column && current.direction === "asc" ? "desc" : "asc",
+    }));
+  };
+
+  const selecionarUsuariosVisiveis = (selecionar: boolean) => {
+    setSelectedProfiles((prev) => {
+      const next = new Set(prev);
+      for (const profileRow of filteredProfiles) {
+        if (selecionar) next.add(profileRow.id);
+        else next.delete(profileRow.id);
+      }
+      return next;
+    });
+  };
 
   if (loading) return null;
 
@@ -484,8 +615,9 @@ function AdminPage() {
           </TabsList>
 
           {loadingData ? (
-            <div className="flex items-center justify-center py-20">
+            <div className="flex flex-col items-center justify-center gap-3 py-20 text-sm text-slate-500 dark:text-[#94a3b8]">
               <Loader2 className="h-8 w-8 animate-spin text-[#0ea5e9]" />
+              <span>Carregando dados administrativos...</span>
             </div>
           ) : (
             <TabsContent value={tab} className="mt-0">
@@ -527,28 +659,196 @@ function AdminPage() {
                     </select>
                   </div>
 
+                  {selectedProfiles.size > 0 && (
+                    <div className="mb-4 flex flex-col gap-3 rounded-lg border border-[#0ea5e9]/30 bg-[#0ea5e9]/5 p-3 sm:flex-row sm:items-center">
+                      <span className="text-sm font-medium">
+                        {selectedProfiles.size} usuário{selectedProfiles.size === 1 ? "" : "s"}{" "}
+                        selecionado{selectedProfiles.size === 1 ? "" : "s"}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                        <button
+                          onClick={() => {
+                            const semCargo = profiles.some(
+                              (profileRow) =>
+                                selectedProfiles.has(profileRow.id) && !profileRow.cargo_id,
+                            );
+                            if (semCargo) {
+                              toast.error(
+                                "Atribua um cargo a todos os selecionados antes de aprová-los.",
+                              );
+                              return;
+                            }
+                            void applyBulkProfileUpdate(
+                              { status: "ativo" },
+                              `Aprovar ${selectedProfiles.size} usuário(s) selecionado(s)?`,
+                              "Usuários aprovados.",
+                            );
+                          }}
+                          className="rounded bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          Aprovar selecionados
+                        </button>
+                        <button
+                          onClick={() =>
+                            void applyBulkProfileUpdate(
+                              { status: "bloqueado" },
+                              `Bloquear ${selectedProfiles.size} usuário(s) selecionado(s)?`,
+                              "Usuários bloqueados.",
+                            )
+                          }
+                          className="rounded bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700"
+                        >
+                          Bloquear selecionados
+                        </button>
+                        <select
+                          value={batchCargoId}
+                          onChange={(e) => setBatchCargoId(e.target.value)}
+                          className="rounded border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900 dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                          aria-label="Cargo para aplicar aos usuários selecionados"
+                        >
+                          <option value="__select__">Trocar cargo para...</option>
+                          <option value="">Sem cargo</option>
+                          {cargos.map((cargo) => (
+                            <option key={cargo.id} value={cargo.id}>
+                              {cargo.nome}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          disabled={batchCargoId === "__select__"}
+                          onClick={() =>
+                            void applyBulkProfileUpdate(
+                              { cargo_id: batchCargoId ? Number(batchCargoId) : null },
+                              `Alterar o cargo de ${selectedProfiles.size} usuário(s) selecionado(s) para ${
+                                cargos.find((cargo) => String(cargo.id) === batchCargoId)?.nome ??
+                                "Sem cargo"
+                              }?`,
+                              "Cargos dos usuários atualizados.",
+                            )
+                          }
+                          className="rounded border border-slate-300 px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#334155]"
+                        >
+                          Aplicar cargo
+                        </button>
+                        <button
+                          onClick={() => setSelectedProfiles(new Set())}
+                          className="px-2 py-2 text-xs text-slate-500 hover:text-slate-900 dark:text-[#94a3b8] dark:hover:text-[#f8fafc]"
+                        >
+                          Limpar seleção
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Tabela */}
                   <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#334155]">
                     <Table className="text-left">
                       <TableHeader className="bg-slate-100 text-slate-500 dark:bg-[#1e293b] dark:text-[#94a3b8]">
                         <TableRow>
-                          <TableHead className="px-4 py-3 font-semibold">Nome</TableHead>
+                          <TableHead className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              aria-label="Selecionar todos os usuários visíveis"
+                              checked={
+                                filteredProfiles.length > 0 &&
+                                filteredProfiles.every((profileRow) =>
+                                  selectedProfiles.has(profileRow.id),
+                                )
+                              }
+                              ref={(element) => {
+                                if (element) {
+                                  const selectedCount = filteredProfiles.filter((profileRow) =>
+                                    selectedProfiles.has(profileRow.id),
+                                  ).length;
+                                  element.indeterminate =
+                                    selectedCount > 0 && selectedCount < filteredProfiles.length;
+                                }
+                              }}
+                              onChange={(e) => selecionarUsuariosVisiveis(e.target.checked)}
+                              className="h-4 w-4 accent-[#0ea5e9]"
+                            />
+                          </TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">
+                            <button
+                              onClick={() => ordenarUsuariosPor("nome_completo")}
+                              className="inline-flex items-center gap-1"
+                            >
+                              Nome
+                              {userSort.column === "nome_completo" ? (
+                                userSort.direction === "asc" ? (
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                )
+                              ) : (
+                                <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                              )}
+                            </button>
+                          </TableHead>
                           <TableHead className="px-4 py-3 font-semibold">E-mail</TableHead>
                           <TableHead className="px-4 py-3 font-semibold">Cargo</TableHead>
                           <TableHead className="px-4 py-3 font-semibold">
                             Superintendência
                           </TableHead>
-                          <TableHead className="px-4 py-3 font-semibold">Status</TableHead>
-                          <TableHead className="px-4 py-3 font-semibold">Cadastro</TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">
+                            <button
+                              onClick={() => ordenarUsuariosPor("status")}
+                              className="inline-flex items-center gap-1"
+                            >
+                              Status
+                              {userSort.column === "status" ? (
+                                userSort.direction === "asc" ? (
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                )
+                              ) : (
+                                <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                              )}
+                            </button>
+                          </TableHead>
+                          <TableHead className="px-4 py-3 font-semibold">
+                            <button
+                              onClick={() => ordenarUsuariosPor("criado_em")}
+                              className="inline-flex items-center gap-1"
+                            >
+                              Cadastro
+                              {userSort.column === "criado_em" ? (
+                                userSort.direction === "asc" ? (
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                )
+                              ) : (
+                                <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                              )}
+                            </button>
+                          </TableHead>
                           <TableHead className="px-4 py-3 font-semibold">Ações</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody className="divide-y divide-slate-200 dark:divide-[#334155]">
-                        {filteredProfiles.map((p) => (
+                        {sortedProfiles.map((p) => (
                           <TableRow
                             key={p.id}
                             className="hover:bg-slate-50 dark:hover:bg-[#1e293b]/50"
                           >
+                            <TableCell className="px-4 py-3">
+                              <input
+                                type="checkbox"
+                                aria-label={`Selecionar ${p.nome_completo}`}
+                                checked={selectedProfiles.has(p.id)}
+                                onChange={(e) =>
+                                  setSelectedProfiles((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) next.add(p.id);
+                                    else next.delete(p.id);
+                                    return next;
+                                  })
+                                }
+                                className="h-4 w-4 accent-[#0ea5e9]"
+                              />
+                            </TableCell>
                             <TableCell className="px-4 py-3">{p.nome_completo}</TableCell>
                             <TableCell className="px-4 py-3 text-slate-500 dark:text-[#94a3b8]">
                               {p.email}
@@ -568,6 +868,14 @@ function AdminPage() {
                                   </option>
                                 ))}
                               </select>
+                              {p.cargo_id == null && (
+                                <Badge
+                                  variant="outline"
+                                  className="ml-2 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                                >
+                                  Sem cargo · sem acesso
+                                </Badge>
+                              )}
                             </TableCell>
                             <TableCell className="px-4 py-3">
                               <select
@@ -590,6 +898,14 @@ function AdminPage() {
                                   </option>
                                 ))}
                               </select>
+                              {p.superintendencia == null && (
+                                <Badge
+                                  variant="outline"
+                                  className="ml-2 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                                >
+                                  Não definida
+                                </Badge>
+                              )}
                             </TableCell>
                             <TableCell className="px-4 py-3">
                               <Badge
@@ -654,6 +970,32 @@ function AdminPage() {
                             </TableCell>
                           </TableRow>
                         ))}
+                        {sortedProfiles.length === 0 && (
+                          <TableRow>
+                            <TableCell
+                              colSpan={8}
+                              className="px-4 py-12 text-center text-sm text-slate-500 dark:text-[#94a3b8]"
+                            >
+                              <div className="font-medium text-slate-700 dark:text-[#cbd5e1]">
+                                {profiles.length === 0
+                                  ? "Nenhum usuário cadastrado."
+                                  : "Nenhum usuário corresponde aos filtros."}
+                              </div>
+                              {profiles.length > 0 && (
+                                <button
+                                  onClick={() => {
+                                    setSearch("");
+                                    setFilterStatus("TODOS");
+                                    setFilterCargo("TODOS");
+                                  }}
+                                  className="mt-2 text-xs font-medium text-[#0284c7] hover:underline dark:text-[#38bdf8]"
+                                >
+                                  Limpar filtros
+                                </button>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        )}
                       </TableBody>
                     </Table>
                   </div>
@@ -663,99 +1005,87 @@ function AdminPage() {
                   <div className="mb-4 flex items-center justify-between">
                     <h2 className="text-lg font-bold">Cargos</h2>
                     <button
-                      onClick={() => {
-                        setShowNewCargo(true);
-                        setEditingCargo(null);
-                        setNewCargoNome("");
-                        setNewCargoDesc("");
-                        setNewCargoPaineis([]);
-                        setNewCargoPermissoes([]);
-                        setExpandedPainelPerms(new Set());
-                      }}
+                      onClick={abrirNovoCargo}
                       className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-3 py-2 text-sm font-medium text-white hover:bg-[#0284c7] cursor-pointer"
                     >
                       <Plus className="h-4 w-4" /> Novo cargo
                     </button>
                   </div>
 
-                  <div className="grid gap-3">
-                    {cargos.map((c) => (
-                      <Card
-                        key={c.id}
-                        className="rounded-lg border border-slate-200 bg-white p-4 transition-colors cursor-pointer dark:border-[#334155] dark:bg-[#1e293b] dark:hover:border-[#0ea5e9]"
-                        onClick={() => {
-                          setEditingCargo(c);
-                          setNewCargoNome(c.nome);
-                          setNewCargoDesc(c.descricao);
-                          setNewCargoPaineis(cargoPaineis[c.id] || []);
-                          setNewCargoPermissoes(cargoPermissoes[c.id] || []);
-                          setExpandedPainelPerms(new Set());
-                          setShowNewCargo(true);
-                        }}
-                      >
-                        <div className="flex items-start justify-between">
-                          <div>
-                            <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">
-                              {c.nome}
-                            </h3>
-                            <p className="text-sm text-slate-500 dark:text-[#94a3b8]">
-                              {c.descricao || "Sem descrição"}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingCargo(c);
-                                setNewCargoNome(c.nome);
-                                setNewCargoDesc(c.descricao);
-                                setNewCargoPaineis(cargoPaineis[c.id] || []);
-                                setNewCargoPermissoes(cargoPermissoes[c.id] || []);
-                                setExpandedPainelPerms(new Set());
-                                setShowNewCargo(true);
-                              }}
-                              className="rounded bg-[#0ea5e9]/20 px-2 py-1 text-xs font-medium text-[#0ea5e9] hover:bg-[#0ea5e9]/30 cursor-pointer"
+                  <div className="rounded-lg border border-slate-200 dark:border-[#334155]">
+                    <Table className="w-full table-fixed">
+                      <TableHeader className="bg-slate-100 dark:bg-[#1e293b]">
+                        <TableRow>
+                          <TableHead className="w-[45%]">Cargo</TableHead>
+                          <TableHead className="w-[18%] text-center">Usuários</TableHead>
+                          <TableHead className="w-[20%] text-center">Permissões</TableHead>
+                          <TableHead className="w-[17%] text-right">Ações</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {cargos.map((cargo) => {
+                          const countUsers = profiles.filter(
+                            (profileRow) => profileRow.cargo_id === cargo.id,
+                          ).length;
+                          const assignedPerms = cargoPermissoes[cargo.id] || [];
+                          const permissionCount = permissoes.filter(
+                            (permission) =>
+                              permission.id > 0 && assignedPerms.includes(permission.id),
+                          ).length;
+                          return (
+                            <TableRow key={cargo.id}>
+                              <TableCell className="whitespace-normal">
+                                <button
+                                  onClick={() => abrirEdicaoCargo(cargo)}
+                                  className="text-left font-medium text-[#0284c7] hover:underline dark:text-[#38bdf8]"
+                                >
+                                  {cargo.nome}
+                                </button>
+                                <div className="break-words text-xs text-slate-500 dark:text-[#94a3b8]">
+                                  {cargo.descricao || "Sem descrição"}
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-center">
+                                <Badge variant="outline" className="whitespace-nowrap">
+                                  {countUsers} usuário{countUsers === 1 ? "" : "s"}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-center">
+                                <Badge variant="outline" className="whitespace-nowrap">
+                                  {permissionCount}/{permissoes.length}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="whitespace-normal">
+                                <div className="flex flex-wrap justify-end gap-1">
+                                  <button
+                                    onClick={() => abrirEdicaoCargo(cargo)}
+                                    className="rounded bg-[#0ea5e9]/20 px-2 py-1 text-xs font-medium text-[#0ea5e9] hover:bg-[#0ea5e9]/30"
+                                  >
+                                    Detalhes
+                                  </button>
+                                  <button
+                                    onClick={() => void deleteCargo(cargo)}
+                                    className="rounded bg-red-500/10 px-2 py-1 text-xs font-medium text-red-400 hover:bg-red-500/20"
+                                  >
+                                    Excluir
+                                  </button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                        {cargos.length === 0 && (
+                          <TableRow>
+                            <TableCell
+                              colSpan={4}
+                              className="py-10 text-center text-sm text-slate-500 dark:text-[#94a3b8]"
                             >
-                              Editar
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                deleteCargo(c);
-                              }}
-                              className="rounded bg-red-500/10 px-2 py-1 text-xs font-medium text-red-400 hover:bg-red-500/20 cursor-pointer"
-                            >
-                              Excluir
-                            </button>
-                          </div>
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {(cargoPaineis[c.id] || []).map((pid) => {
-                            const painel = paineis.find((p) => p.id === pid);
-                            if (!painel) return null;
-                            const permsCount = (cargoPermissoes[c.id] || []).filter((permId) =>
-                              permissoes.some(
-                                (p) => p.id === permId && p.panel_key === painel.chave,
-                              ),
-                            ).length;
-                            return (
-                              <Badge
-                                variant="outline"
-                                key={pid}
-                                className="rounded-full border-transparent bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]"
-                              >
-                                {painel.nome_exibicao}
-                                {permsCount > 0 && (
-                                  <span className="ml-1 text-[10px] text-[#38bdf8]">
-                                    ({permsCount})
-                                  </span>
-                                )}
-                              </Badge>
-                            );
-                          })}
-                        </div>
-                      </Card>
-                    ))}
+                              Nenhum cargo cadastrado.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
                   </div>
 
                   {/* Modal Criar/Editar Cargo */}
@@ -769,101 +1099,228 @@ function AdminPage() {
                     }}
                   >
                     {showNewCargo || editingCargo ? (
-                      <DialogContent className="max-w-lg border-slate-200 bg-white dark:border-[#334155] dark:bg-[#1e293b]">
-                        <DialogHeader>
-                          <DialogTitle className="text-slate-900 dark:text-[#f8fafc]">
-                            {editingCargo ? "Editar cargo" : "Novo cargo"}
-                          </DialogTitle>
-                        </DialogHeader>
-                        <div className="flex flex-col gap-3">
-                          <div>
-                            <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
-                              Nome
-                            </label>
-                            <input
-                              type="text"
-                              value={newCargoNome}
-                              onChange={(e) => setNewCargoNome(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
-                            />
+                      <DialogContent className="flex h-[94vh] max-h-[94vh] w-[98vw] max-w-none flex-col gap-0 overflow-hidden border-slate-200 bg-white p-0 dark:border-[#334155] dark:bg-[#1e293b] sm:w-[98vw]">
+                        <div className="shrink-0 border-b border-slate-200 bg-white px-4 py-3 dark:border-[#334155] dark:bg-[#1e293b] sm:px-6">
+                          <div className="flex items-start justify-between gap-4 pr-8">
+                            <DialogHeader className="min-w-0 space-y-1 text-left">
+                              <DialogTitle className="break-words text-slate-900 dark:text-[#f8fafc]">
+                                {editingCargo
+                                  ? newCargoNome.trim() || "Editar cargo"
+                                  : newCargoNome.trim() || "Novo cargo"}
+                              </DialogTitle>
+                              <p className="line-clamp-2 break-words text-xs text-slate-500 dark:text-[#94a3b8]">
+                                {newCargoDesc.trim() || "Sem descrição"}
+                              </p>
+                              {editingCargo && (
+                                <p className="text-xs font-medium text-slate-600 dark:text-[#cbd5e1]">
+                                  {profiles.filter((p) => p.cargo_id === editingCargo.id).length}{" "}
+                                  usuário(s) com este cargo
+                                </p>
+                              )}
+                            </DialogHeader>
+                            <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                              <button
+                                onClick={() => {
+                                  setShowNewCargo(false);
+                                  setEditingCargo(null);
+                                }}
+                                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:border-[#475569] dark:text-[#cbd5e1] dark:hover:bg-[#334155]"
+                              >
+                                Fechar
+                              </button>
+                              <button
+                                onClick={saveCargo}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-3 py-2 text-sm font-semibold text-white hover:bg-[#0284c7]"
+                              >
+                                <Save className="h-4 w-4" /> Salvar
+                              </button>
+                            </div>
                           </div>
-                          <div>
-                            <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
-                              Descrição
-                            </label>
-                            <input
-                              type="text"
-                              value={newCargoDesc}
-                              onChange={(e) => setNewCargoDesc(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
-                            />
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-medium text-slate-500 dark:text-[#94a3b8]">
+                              {newCargoPermissoes.length}/{permissoes.length} permissões
+                              selecionadas
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                onClick={() => selectAllPermissoesCargo(true)}
+                                className="rounded border border-[#0ea5e9]/40 px-2.5 py-1.5 text-xs font-semibold text-[#0284c7] hover:bg-[#0ea5e9]/10 dark:text-[#38bdf8]"
+                              >
+                                Marcar todas do cargo
+                              </button>
+                              <button
+                                onClick={() => selectAllPermissoesCargo(false)}
+                                className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-[#475569] dark:text-[#cbd5e1] dark:hover:bg-[#334155]"
+                              >
+                                Desmarcar tudo
+                              </button>
+                            </div>
                           </div>
-                          <div>
-                            <label className="mb-2 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
-                              Painéis e permissões
-                            </label>
-                            <div className="grid gap-2">
-                              {paineis.map((p) => {
-                                const painelPerms = getPermsOuGenericas(p.chave);
-                                const expanded = expandedPainelPerms.has(p.id);
-                                return (
-                                  <div
-                                    key={p.id}
-                                    className="rounded-lg border border-slate-200 bg-slate-50 dark:border-[#334155] dark:bg-[#0f172a]"
-                                  >
-                                    <div className="flex items-center gap-2 px-3 py-2">
-                                      <button
-                                        onClick={() => toggleExpandPainelPerms(p.id)}
-                                        className="text-slate-400 hover:text-slate-900 dark:text-[#64748b] dark:hover:text-[#f8fafc] cursor-pointer bg-transparent border-none p-0"
-                                      >
-                                        {expanded ? (
-                                          <ChevronDown className="h-3.5 w-3.5" />
-                                        ) : (
-                                          <ChevronRight className="h-3.5 w-3.5" />
-                                        )}
-                                      </button>
-                                      <input
-                                        type="checkbox"
-                                        checked={newCargoPaineis.includes(p.id)}
-                                        onChange={() => togglePainelCargo(p.id)}
-                                        className="h-4 w-4 accent-[#0ea5e9]"
-                                      />
-                                      <span className="text-sm text-slate-900 dark:text-[#f8fafc]">
-                                        {p.nome_exibicao}
-                                      </span>
-                                    </div>
-                                    {expanded && newCargoPaineis.includes(p.id) && (
-                                      <div className="border-t border-slate-200 px-6 py-2 dark:border-[#334155]">
-                                        {permissoesPorPainel[p.chave]?.length ? (
-                                          <>
-                                            <div className="mb-1 flex items-center gap-2">
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-6">
+                          <div className="flex flex-col gap-3">
+                            {!editingCargo && (
+                              <div>
+                                <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
+                                  Duplicar permissões de um cargo existente
+                                </label>
+                                <select
+                                  value={cargoModeloId}
+                                  onChange={(e) => duplicarCargo(e.target.value)}
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                                >
+                                  <option value="">Começar do zero</option>
+                                  {cargos.map((cargo) => (
+                                    <option key={cargo.id} value={cargo.id}>
+                                      {cargo.nome}
+                                    </option>
+                                  ))}
+                                </select>
+                                <p className="mt-1 text-[11px] text-slate-500 dark:text-[#94a3b8]">
+                                  Copia painéis e permissões; o nome e a descrição podem ser
+                                  ajustados.
+                                </p>
+                              </div>
+                            )}
+                            <div>
+                              <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
+                                Nome
+                              </label>
+                              <input
+                                type="text"
+                                value={newCargoNome}
+                                onChange={(e) => setNewCargoNome(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-xs font-semibold text-slate-500 dark:text-[#94a3b8]">
+                                Descrição
+                              </label>
+                              <input
+                                type="text"
+                                value={newCargoDesc}
+                                onChange={(e) => setNewCargoDesc(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 text-[14px] dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="relative mb-3">
+                                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-[#64748b]" />
+                                <input
+                                  type="search"
+                                  value={permissionSearch}
+                                  onChange={(e) => setPermissionSearch(e.target.value)}
+                                  placeholder="Buscar permissão por nome ou chave..."
+                                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#0f172a] dark:text-[#f8fafc]"
+                                />
+                              </div>
+                              <div className="grid min-w-0 grid-cols-1 gap-2 min-[420px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+                                {paineis.map((p) => {
+                                  const painelPerms = getPermsOuGenericas(p.chave);
+                                  const query = permissionSearch.trim().toLocaleLowerCase();
+                                  const painelMatch = `${p.nome_exibicao} ${p.chave}`
+                                    .toLocaleLowerCase()
+                                    .includes(query);
+                                  const filteredPerms = painelPerms.filter((permission) =>
+                                    `${permission.label} ${permission.key}`
+                                      .toLocaleLowerCase()
+                                      .includes(query),
+                                  );
+                                  const visiblePerms =
+                                    !query || painelMatch ? painelPerms : filteredPerms;
+                                  const expanded =
+                                    expandedPainelPerms.has(p.id) ||
+                                    Boolean(query && (painelMatch || filteredPerms.length));
+                                  const hasCatalogPerms = Boolean(
+                                    permissoesPorPainel[p.chave]?.length,
+                                  );
+                                  const selectedCount = painelPerms.filter(
+                                    (permission) =>
+                                      permission.id > 0 &&
+                                      newCargoPermissoes.includes(permission.id),
+                                  ).length;
+                                  const completion =
+                                    painelPerms.length > 0
+                                      ? Math.round((selectedCount / painelPerms.length) * 100)
+                                      : 0;
+                                  const progressColor =
+                                    completion === 100
+                                      ? "bg-emerald-500"
+                                      : completion > 0
+                                        ? "bg-amber-500"
+                                        : "bg-slate-300 dark:bg-[#475569]";
+                                  return (
+                                    <section
+                                      key={p.id}
+                                      className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-[#334155] dark:bg-[#0f172a]"
+                                    >
+                                      <div className="flex min-w-0 items-center gap-2 p-2">
+                                        <button
+                                          onClick={() => toggleExpandPainelPerms(p.id)}
+                                          aria-expanded={expanded}
+                                          className="min-w-0 flex-1 text-left"
+                                        >
+                                          <span className="flex min-w-0 items-center justify-between gap-1">
+                                            <span className="break-words text-xs font-semibold text-slate-800 dark:text-[#e2e8f0]">
+                                              {p.nome_exibicao}
+                                            </span>
+                                            <span className="shrink-0 text-[10px] tabular-nums text-slate-500 dark:text-[#94a3b8]">
+                                              {selectedCount}/{painelPerms.length}
+                                            </span>
+                                          </span>
+                                          <span
+                                            role="progressbar"
+                                            aria-label={`Permissões selecionadas em ${p.nome_exibicao}`}
+                                            aria-valuemin={0}
+                                            aria-valuemax={100}
+                                            aria-valuenow={completion}
+                                            className="mt-1 block h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-[#334155]"
+                                          >
+                                            <span
+                                              className={`block h-full rounded-full transition-[width] ${progressColor}`}
+                                              style={{ width: `${completion}%` }}
+                                            />
+                                          </span>
+                                        </button>
+                                        <input
+                                          type="checkbox"
+                                          checked={newCargoPaineis.includes(p.id)}
+                                          onChange={() => togglePainelCargo(p.id)}
+                                          aria-label={`Habilitar painel ${p.nome_exibicao}`}
+                                          className="h-4 w-4 shrink-0 accent-[#0ea5e9]"
+                                        />
+                                      </div>
+                                      {expanded && newCargoPaineis.includes(p.id) && (
+                                        <div className="min-w-0 border-t border-slate-200 p-2 dark:border-[#334155]">
+                                          {hasCatalogPerms && (
+                                            <div className="mb-2 flex flex-wrap items-center gap-1">
                                               <button
                                                 onClick={() =>
                                                   selectAllPermissoesPainel(p.chave, true)
                                                 }
-                                                className="text-[10px] font-medium text-[#0ea5e9] hover:text-[#38bdf8] bg-transparent border-none cursor-pointer"
+                                                className="rounded border border-[#0ea5e9]/40 px-2 py-1 text-[10px] font-semibold text-[#0284c7] hover:bg-[#0ea5e9]/10 dark:text-[#38bdf8]"
                                               >
                                                 Marcar todas
                                               </button>
-                                              <span className="text-slate-300 dark:text-[#334155]">
-                                                |
-                                              </span>
                                               <button
                                                 onClick={() =>
                                                   selectAllPermissoesPainel(p.chave, false)
                                                 }
-                                                className="text-[10px] font-medium text-slate-400 hover:text-slate-600 dark:text-[#64748b] dark:hover:text-[#94a3b8] bg-transparent border-none cursor-pointer"
+                                                className="rounded border border-slate-300 px-2 py-1 text-[10px] font-medium text-slate-600 hover:bg-slate-100 dark:border-[#475569] dark:text-[#cbd5e1] dark:hover:bg-[#334155]"
                                               >
-                                                Desmarcar todas
+                                                Desmarcar
                                               </button>
                                             </div>
-                                            <div className="flex flex-wrap gap-2">
-                                              {painelPerms.map((perm) => {
+                                          )}
+                                          {visiblePerms.length > 0 ? (
+                                            <div className="flex min-w-0 flex-wrap gap-1.5">
+                                              {visiblePerms.map((perm) => {
                                                 const isVirtual = perm.id < 0;
                                                 return (
                                                   <label
                                                     key={perm.key}
-                                                    className="flex cursor-pointer items-center gap-1.5"
+                                                    className="flex min-w-0 max-w-full cursor-pointer items-start gap-1"
                                                   >
                                                     <input
                                                       type="checkbox"
@@ -882,11 +1339,11 @@ function AdminPage() {
                                                           togglePermissaoCargo(perm.id);
                                                         }
                                                       }}
-                                                      className="h-3.5 w-3.5 accent-[#0ea5e9]"
+                                                      className="mt-1 h-3.5 w-3.5 shrink-0 accent-[#0ea5e9]"
                                                     />
                                                     <Badge
                                                       variant="outline"
-                                                      className={`px-2 py-1 text-[11px] ${
+                                                      className={`max-w-full whitespace-normal break-words px-1.5 py-0.5 text-[10px] ${
                                                         perm.is_generic
                                                           ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
                                                           : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
@@ -898,79 +1355,43 @@ function AdminPage() {
                                                 );
                                               })}
                                             </div>
-                                          </>
-                                        ) : (
-                                          <div className="flex flex-wrap gap-2">
-                                            {painelPerms.map((perm) => {
-                                              const isVirtual = perm.id < 0;
-                                              return (
-                                                <label
-                                                  key={perm.key}
-                                                  className="flex cursor-pointer items-center gap-1.5"
-                                                >
-                                                  <input
-                                                    type="checkbox"
-                                                    checked={
-                                                      isVirtual
-                                                        ? false
-                                                        : newCargoPermissoes.includes(perm.id)
-                                                    }
-                                                    onChange={() => {
-                                                      if (isVirtual) {
-                                                        togglePermissaoVirtual(
-                                                          perm.panel_key,
-                                                          perm.label,
-                                                        );
-                                                      } else {
-                                                        togglePermissaoCargo(perm.id);
-                                                      }
-                                                    }}
-                                                    className="h-3.5 w-3.5 accent-[#0ea5e9]"
-                                                  />
-                                                  <Badge
-                                                    variant="outline"
-                                                    className={`px-2 py-1 text-[11px] ${
-                                                      perm.is_generic
-                                                        ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
-                                                        : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
-                                                    }`}
-                                                  >
-                                                    {perm.label}
-                                                  </Badge>
-                                                </label>
-                                              );
-                                            })}
-                                            <p className="w-full text-[10px] text-slate-400 italic pt-1 dark:text-[#64748b]">
-                                              Permissões genéricas. Ao marcar, serão criadas
-                                              automaticamente no banco.
+                                          ) : (
+                                            <p className="text-[11px] text-slate-500 dark:text-[#94a3b8]">
+                                              Nenhuma permissão corresponde à busca.
                                             </p>
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                                          )}
+                                          {!hasCatalogPerms && visiblePerms.length > 0 && (
+                                            <p className="mt-2 text-[10px] text-slate-400 italic dark:text-[#64748b]">
+                                              Permissões genéricas serão criadas ao marcá-las.
+                                            </p>
+                                          )}
+                                        </div>
+                                      )}
+                                    </section>
+                                  );
+                                })}
+                              </div>
+                              {permissionSearch.trim() &&
+                                paineis.every((painel) => {
+                                  const query = permissionSearch.trim().toLocaleLowerCase();
+                                  return (
+                                    !`${painel.nome_exibicao} ${painel.chave}`
+                                      .toLocaleLowerCase()
+                                      .includes(query) &&
+                                    !getPermsOuGenericas(painel.chave).some((permission) =>
+                                      `${permission.label} ${permission.key}`
+                                        .toLocaleLowerCase()
+                                        .includes(query),
+                                    )
+                                  );
+                                }) && (
+                                  <p className="py-3 text-center text-xs text-slate-500 dark:text-[#94a3b8]">
+                                    Nenhum painel ou permissão encontrado.
+                                  </p>
+                                )}
                             </div>
                           </div>
                         </div>
-                        <DialogFooter className="mt-4 gap-2">
-                          <button
-                            onClick={() => {
-                              setShowNewCargo(false);
-                              setEditingCargo(null);
-                            }}
-                            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-500 hover:bg-slate-100 dark:border-[#334155] dark:text-[#94a3b8] dark:hover:bg-[#334155] cursor-pointer"
-                          >
-                            Cancelar
-                          </button>
-                          <button
-                            onClick={saveCargo}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#0ea5e9] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0284c7] cursor-pointer"
-                          >
-                            <Save className="h-4 w-4" /> Salvar
-                          </button>
-                        </DialogFooter>
                       </DialogContent>
                     ) : null}
                   </Dialog>
@@ -981,63 +1402,129 @@ function AdminPage() {
                   <h2 className="mb-4 text-lg font-bold text-slate-900 dark:text-[#f8fafc]">
                     Painéis do Sistema
                   </h2>
+                  <div className="relative mb-4 max-w-xl">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-[#64748b]" />
+                    <input
+                      type="search"
+                      value={painelSearch}
+                      onChange={(e) => setPainelSearch(e.target.value)}
+                      placeholder="Buscar painel ou permissão..."
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3 text-sm text-slate-900 outline-none ring-[#0ea5e9] focus:ring-2 dark:border-[#334155] dark:bg-[#1e293b] dark:text-[#f8fafc]"
+                    />
+                  </div>
                   <div className="grid gap-3">
-                    {paineis.map((p) => {
-                      const panelPerms = permissoesPorPainel[p.chave] || [];
-                      return (
-                        <Card
-                          key={p.id}
-                          className="rounded-lg border border-slate-200 bg-white dark:border-[#334155] dark:bg-[#1e293b] p-4"
-                        >
-                          <div className="flex items-center justify-between">
-                            <div>
-                              <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">
-                                {p.nome_exibicao}
-                              </h3>
-                              <p className="text-xs text-slate-400 dark:text-[#64748b]">
-                                Chave: <code className="text-[#0ea5e9]">{p.chave}</code>
-                              </p>
-                              <p className="text-sm text-slate-500 dark:text-[#94a3b8]">
-                                {p.descricao}
-                              </p>
+                    {paineis
+                      .filter((p) => {
+                        const query = painelSearch.trim().toLocaleLowerCase();
+                        if (!query) return true;
+                        const panelPerms = permissoesPorPainel[p.chave] || [];
+                        return (
+                          `${p.nome_exibicao} ${p.chave} ${p.descricao}`
+                            .toLocaleLowerCase()
+                            .includes(query) ||
+                          panelPerms.some((perm) =>
+                            `${perm.label} ${perm.key}`.toLocaleLowerCase().includes(query),
+                          )
+                        );
+                      })
+                      .map((p) => {
+                        const panelPerms = permissoesPorPainel[p.chave] || [];
+                        const panelPermIds = new Set(panelPerms.map((permission) => permission.id));
+                        const cargoCount = cargos.filter((cargo) =>
+                          (cargoPermissoes[cargo.id] || []).some((permissionId) =>
+                            panelPermIds.has(permissionId),
+                          ),
+                        ).length;
+                        return (
+                          <Card
+                            key={p.id}
+                            className="rounded-lg border border-slate-200 bg-white dark:border-[#334155] dark:bg-[#1e293b] p-4"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div>
+                                <h3 className="font-semibold text-slate-900 dark:text-[#f8fafc]">
+                                  {p.nome_exibicao}
+                                </h3>
+                                <p className="text-xs text-slate-400 dark:text-[#64748b]">
+                                  Chave: <code className="text-[#0ea5e9]">{p.chave}</code>
+                                </p>
+                                <p className="text-sm text-slate-500 dark:text-[#94a3b8]">
+                                  {p.descricao}
+                                </p>
+                              </div>
+                              <Badge
+                                variant="outline"
+                                className="rounded-full border-transparent bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]"
+                              >
+                                {p.icone}
+                              </Badge>
                             </div>
-                            <Badge
-                              variant="outline"
-                              className="rounded-full border-transparent bg-[#0ea5e9]/10 px-2 py-0.5 text-[11px] text-[#0ea5e9]"
-                            >
-                              {p.icone}
-                            </Badge>
-                          </div>
-                          {panelPerms.length > 0 && (
-                            <div className="mt-3 border-t border-slate-200 pt-2 dark:border-[#334155]">
-                              <p className="mb-1 text-[11px] font-semibold text-slate-400 dark:text-[#64748b]">
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-[#334155]">
+                              <p className="text-[11px] font-semibold text-slate-500 dark:text-[#94a3b8]">
                                 Permissões cadastradas ({panelPerms.length})
                               </p>
-                              <div className="flex flex-wrap gap-1">
-                                {panelPerms.map((perm) => (
-                                  <Badge
-                                    variant="outline"
-                                    key={perm.id}
-                                    className={`rounded-full px-2 py-0.5 text-[10px] ${
-                                      perm.is_generic
-                                        ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
-                                        : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
-                                    }`}
-                                    title={
-                                      perm.is_generic
-                                        ? "Permissão genérica"
-                                        : "Permissão específica"
-                                    }
-                                  >
-                                    {perm.label}
-                                  </Badge>
-                                ))}
-                              </div>
+                              <Badge
+                                variant="outline"
+                                className="border-slate-300 text-[11px] text-slate-600 dark:border-[#475569] dark:text-[#cbd5e1]"
+                              >
+                                Usado por {cargoCount} cargo{cargoCount === 1 ? "" : "s"}
+                              </Badge>
                             </div>
-                          )}
+                            {panelPerms.length > 0 && (
+                              <div className="mt-2">
+                                <p className="mb-1 text-[11px] font-semibold text-slate-400 dark:text-[#64748b]">
+                                  Genérica = permissão geral · Específica = ação detalhada
+                                </p>
+                                <div className="flex flex-wrap gap-1">
+                                  {panelPerms.map((perm) => (
+                                    <Badge
+                                      variant="outline"
+                                      key={perm.id}
+                                      className={`rounded-full px-2 py-0.5 text-[10px] ${
+                                        perm.is_generic
+                                          ? "border-[#6366f1]/30 bg-[#6366f1]/10 text-[#a5b4fc]"
+                                          : "border-[#0ea5e9]/30 bg-[#0ea5e9]/10 text-[#38bdf8]"
+                                      }`}
+                                      title={
+                                        perm.is_generic
+                                          ? "Permissão genérica"
+                                          : "Permissão específica"
+                                      }
+                                    >
+                                      <span className="mr-1 font-semibold">
+                                        {perm.is_generic ? "Genérica:" : "Específica:"}
+                                      </span>
+                                      {perm.label}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </Card>
+                        );
+                      })}
+                    {paineis.length === 0 && (
+                      <Card className="p-8 text-center text-sm text-slate-500 dark:text-[#94a3b8]">
+                        Nenhum painel cadastrado.
+                      </Card>
+                    )}
+                    {paineis.length > 0 &&
+                      painelSearch.trim() &&
+                      paineis.every((p) => {
+                        const query = painelSearch.trim().toLocaleLowerCase();
+                        return (
+                          !`${p.nome_exibicao} ${p.chave} ${p.descricao}`
+                            .toLocaleLowerCase()
+                            .includes(query) &&
+                          !(permissoesPorPainel[p.chave] || []).some((perm) =>
+                            `${perm.label} ${perm.key}`.toLocaleLowerCase().includes(query),
+                          )
+                        );
+                      }) && (
+                        <Card className="p-8 text-center text-sm text-slate-500 dark:text-[#94a3b8]">
+                          Nenhum painel ou permissão corresponde à busca.
                         </Card>
-                      );
-                    })}
+                      )}
                   </div>
                 </>
               )}
