@@ -86,6 +86,7 @@ import {
   type ProdutividadeConfig,
 } from "@/lib/produtividade-config";
 import { baixadaShortLabel, type Baixada, type SelecaoBaixada } from "@/lib/baixada";
+import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
@@ -95,6 +96,7 @@ export type FieldDia = {
   baixada?: number;
   criado_em: string;
   observacao_geral: string;
+  vinculo_revisado?: boolean;
 };
 
 export type FieldEquipe = {
@@ -108,6 +110,8 @@ export type FieldAtividade = {
   id: number;
   dia_id: number;
   id_recurso: number;
+  equipe_id?: number | null;
+  coletor_origem_id_recurso?: number | null;
   id_atividade: number;
   ordem_manutencao: number;
   status: string;
@@ -414,11 +418,12 @@ function agruparAtividades(
 ): OsAgrupada[] {
   const mapa = new Map<string, OsAgrupada>();
 
-  const equipesPorDia = new Map<number, Array<{ chave: string; tecnicos: number[] }>>();
+  const equipesPorDia = new Map<number, Array<{ id: number; chave: string; tecnicos: number[] }>>();
   const integrantesPorRecursoDia = new Map<number, Map<number, Set<number>>>();
   for (const eq of equipes) {
     const lista = equipesPorDia.get(eq.dia_id) || [];
     lista.push({
+      id: eq.id,
       chave: equipeChaveFinal(eq.nome_equipe, aliasesEquipes, aliasesIntegrantes),
       tecnicos: eq.tecnicos,
     });
@@ -487,17 +492,29 @@ function agruparAtividades(
       if (os.om > 0) os.desvinculada = true;
     } else {
       if (!os.tecnicos.includes(a.id_recurso)) os.tecnicos.push(a.id_recurso);
-      const integrantes = integrantesPorRecursoDia.get(a.dia_id)?.get(a.id_recurso);
+      const dia = diaPorId.get(a.dia_id);
+      const equipeVinculada = dia?.vinculo_revisado
+        ? equipesPorDia.get(a.dia_id)?.find((equipe) => equipe.id === a.equipe_id)
+        : undefined;
+      const integrantes = dia?.vinculo_revisado
+        ? equipeVinculada
+          ? new Set(equipeVinculada.tecnicos)
+          : undefined
+        : integrantesPorRecursoDia.get(a.dia_id)?.get(a.id_recurso);
       for (const tecnico of integrantes?.size ? integrantes : [a.id_recurso]) {
         if (!os.participantes.includes(tecnico)) os.participantes.push(tecnico);
       }
     }
 
     for (const eq of equipesPorDia.get(a.dia_id) || []) {
-      if (eq.tecnicos.includes(a.id_recurso) && !os.equipes.includes(eq.chave)) {
+      if (
+        atividadePertenceEquipe(a, dia, { ...eq, dia_id: a.dia_id }) &&
+        !os.equipes.includes(eq.chave)
+      ) {
         os.equipes.push(eq.chave);
       }
     }
+    if (dia?.vinculo_revisado && a.equipe_id == null && os.om > 0) os.desvinculada = true;
 
     const status = normalizeStatus(a.status);
     if (status === "concluido") os.concluida = true;
@@ -526,7 +543,15 @@ function agruparAtividades(
         hhSemVinculo += duracao;
         continue;
       }
-      const integrantes = integrantesPorRecursoDia.get(a.dia_id)?.get(a.id_recurso);
+      const dia = diaPorId.get(a.dia_id);
+      const equipeVinculada = dia?.vinculo_revisado
+        ? equipesPorDia.get(a.dia_id)?.find((equipe) => equipe.id === a.equipe_id)
+        : undefined;
+      const integrantes = dia?.vinculo_revisado
+        ? equipeVinculada
+          ? new Set(equipeVinculada.tecnicos)
+          : undefined
+        : integrantesPorRecursoDia.get(a.dia_id)?.get(a.id_recurso);
       const tecnicos = integrantes?.size ? integrantes : new Set([a.id_recurso]);
       for (const tecnico of tecnicos) {
         os.hhPorTecnico[tecnico] = (os.hhPorTecnico[tecnico] || 0) + duracao;

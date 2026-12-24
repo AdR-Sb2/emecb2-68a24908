@@ -27,6 +27,7 @@ import { useEquipeAliases } from "@/hooks/use-equipe-aliases";
 import { supabase } from "@/lib/supabase";
 import rawBacklogData from "@/data/backlog.json";
 import { computeResponsabilidade } from "@/data/responsabilidade-rules";
+import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
 
 type KpiStatus = "loading" | "ready" | "error";
 type Kpi = {
@@ -530,7 +531,7 @@ export function HubOverview({
         const { data, error } = await supabase
           .from("field_atividades")
           .select(
-            "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,duracao_min,field_dias!inner(data,baixada)",
+            "id,dia_id,id_recurso,equipe_id,coletor_origem_id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,duracao_min,field_dias!inner(data,baixada)",
           )
           .eq("field_dias.baixada", 2)
           .gte("field_dias.data", dataISO(previousStart))
@@ -551,18 +552,57 @@ export function HubOverview({
         if (data.length < 1000) break;
         from += 1000;
       }
-      const dayById = new Map(days.map((day) => [day.id, day.data]));
+      const teams: Array<{
+        id: number;
+        dia_id: number;
+        nome_equipe: string;
+        tecnicos: number[];
+      }> = [];
+      let teamsFrom = 0;
+      for (;;) {
+        const { data, error } = await supabase
+          .from("field_equipes")
+          .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data,baixada,vinculo_revisado)")
+          .eq("field_dias.baixada", 2)
+          .gte("field_dias.data", dataISO(previousStart))
+          .lte("field_dias.data", todayIso)
+          .order("id")
+          .range(teamsFrom, teamsFrom + 999);
+        if (error) {
+          update("produtividade", { value: null, delta: null, trend: [] }, error);
+          return;
+        }
+        if (!data?.length) break;
+        teams.push(
+          ...(data.map(({ field_dias: _dia, ...team }) => ({
+            ...team,
+            tecnicos: Array.isArray(team.tecnicos)
+              ? team.tecnicos.map(Number).filter(Number.isFinite)
+              : [],
+          })) as (typeof teams)[number][]),
+        );
+        if (data.length < 1000) break;
+        teamsFrom += 1000;
+      }
+
+      const dayById = new Map(days.map((day) => [day.id, day]));
       const completedByDate = new Map<string, Set<number>>();
       for (const activity of activities) {
         const status = (activity.status || "").toLowerCase().trim();
         if (!COMPLETED_ACTIVITY_STATUSES.includes(status)) continue;
         const order = Number(activity.ordem_manutencao);
         if (!isOrdemServico(order)) continue;
-        const date = dayById.get(activity.dia_id);
-        if (!date) continue;
-        const dateSet = completedByDate.get(date) || new Set<number>();
+        const day = dayById.get(activity.dia_id);
+        if (
+          !day ||
+          (activity.id_recurso !== null &&
+            !teams.some((team) => atividadePertenceEquipe(activity, day, team)))
+        ) {
+          continue;
+        }
+        const dateSet = completedByDate.get(day.data) || new Set<number>();
         dateSet.add(order);
-        completedByDate.set(date, dateSet);
+        completedByDate.set(day.data, dateSet);
       }
       const ordersBetween = (start: string, end: string) => {
         const orders = new Set<number>();
@@ -574,31 +614,6 @@ export function HubOverview({
         return orders;
       };
       const previousOrders = ordersBetween(dataISO(previousStart), dataISO(previousEnd));
-      const teams: Array<{
-        id: number;
-        dia_id: number;
-        nome_equipe: string;
-        tecnicos: unknown;
-      }> = [];
-      let teamsFrom = 0;
-      for (;;) {
-        const { data, error } = await supabase
-          .from("field_equipes")
-          .select("id,dia_id,nome_equipe,tecnicos,field_dias!inner(data,baixada)")
-          .eq("field_dias.baixada", 2)
-          .gte("field_dias.data", dataISO(monthStart))
-          .lte("field_dias.data", todayIso)
-          .order("id")
-          .range(teamsFrom, teamsFrom + 999);
-        if (error) {
-          update("produtividade", { value: null, delta: null, trend: [] }, error);
-          return;
-        }
-        if (!data?.length) break;
-        teams.push(...data.map(({ field_dias: _dia, ...team }) => team as (typeof teams)[number]));
-        if (data.length < 1000) break;
-        teamsFrom += 1000;
-      }
 
       const currentCount = contarOsExecutadasNoPeriodo(
         currentDays as FieldDia[],
@@ -622,14 +637,19 @@ export function HubOverview({
             : `Fonte: Produtividade · cargas no período: ${currentDays.length}/${daysBetween(monthStart, today).length} dias; mês anterior: ${previousDays.length}/${daysBetween(previousStart, previousEnd).length}.`,
       });
 
-      const teamsByDay = new Map<string, { diaId: number; recursos: Set<number> }>();
+      const teamsByDay = new Map<
+        string,
+        { diaId: number; equipeIds: Set<number>; recursos: Set<number> }
+      >();
       for (const team of teams) {
         const normalizedName = team.nome_equipe.trim().toLocaleLowerCase("pt-BR");
         const key = `${team.dia_id}:${normalizedName || `id-${team.id}`}`;
         const teamDay = teamsByDay.get(key) || {
           diaId: team.dia_id,
+          equipeIds: new Set<number>(),
           recursos: new Set<number>(),
         };
+        teamDay.equipeIds.add(team.id);
         if (Array.isArray(team.tecnicos)) {
           for (const resource of team.tecnicos) {
             const id = Number(resource);
@@ -648,14 +668,20 @@ export function HubOverview({
       const dailyTeamCounts = new Map<string, { os: number; teams: number }>();
       for (const teamDay of teamsByDay.values()) {
         const date = dayById.get(teamDay.diaId);
-        if (!date || date < dataISO(monthStart) || date > todayIso) continue;
+        if (!date || date.data < dataISO(monthStart) || date.data > todayIso) continue;
         const orders = new Set<number>();
         for (const activity of activitiesByDay.get(teamDay.diaId) || []) {
           const status = (activity.status || "").toLowerCase().trim();
           const order = Number(activity.ordem_manutencao);
+          const pertenceEquipe = date.vinculo_revisado
+            ? teamDay.equipeIds.has(activity.equipe_id ?? -1)
+            : atividadePertenceEquipe(activity, date, {
+                id: -1,
+                dia_id: teamDay.diaId,
+                tecnicos: [...teamDay.recursos],
+              });
           if (
-            activity.id_recurso !== null &&
-            teamDay.recursos.has(Number(activity.id_recurso)) &&
+            pertenceEquipe &&
             COMPLETED_ACTIVITY_STATUSES.includes(status) &&
             isOrdemServico(order)
           ) {

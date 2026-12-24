@@ -17,10 +17,10 @@ const PAGINA = 1000;
 /** Poucas páginas por vez: paraleliza sem explodir o banco nem o cliente. */
 const CONCORRENCIA = 3;
 
-const DIAS_SELECT = "id,data,baixada,criado_em,observacao_geral";
+const DIAS_SELECT = "id,data,baixada,criado_em,observacao_geral,vinculo_revisado";
 const EQUIPES_SELECT = "id,dia_id,nome_equipe,tecnicos,field_dias!inner(data,baixada)";
 const ATIVIDADES_SELECT =
-  "id,dia_id,id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min,field_dias!inner(data,baixada)";
+  "id,dia_id,id_recurso,equipe_id,coletor_origem_id_recurso,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min,field_dias!inner(data,baixada)";
 
 // ─── Tipos ───────────────────────────────────────────────────
 

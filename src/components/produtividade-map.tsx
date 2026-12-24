@@ -19,6 +19,8 @@ type FieldAtividade = {
   id: number;
   dia_id: number;
   id_recurso: number;
+  equipe_id?: number | null;
+  coletor_origem_id_recurso?: number | null;
   id_atividade: number;
   ordem_manutencao: number;
   status: string;
@@ -202,6 +204,7 @@ export default function ProdutividadeMap({
   recursosMap,
   aliasesEquipes,
   aliasesIntegrantes,
+  vinculoRevisado = false,
   filtroEquipes,
   setFiltroEquipes,
   filtroStatus,
@@ -215,6 +218,7 @@ export default function ProdutividadeMap({
   recursosMap: Map<number, string>;
   aliasesEquipes: AliasEquipe[];
   aliasesIntegrantes: AliasIntegrante[];
+  vinculoRevisado?: boolean;
   filtroEquipes: string[];
   setFiltroEquipes: (v: string[]) => void;
   filtroStatus: string[];
@@ -246,7 +250,9 @@ export default function ProdutividadeMap({
       for (const atividade of atividades) {
         if (
           atividade.dia_id !== equipe.dia_id ||
-          !tecnicos.has(atividade.id_recurso) ||
+          !(vinculoRevisado
+            ? atividade.equipe_id === equipe.id
+            : tecnicos.has(atividade.id_recurso)) ||
           isAtividadeAdministrativa(atividade.tipo_atividade) ||
           normalizeStatus(atividade.status) !== "concluido"
         ) {
@@ -276,7 +282,7 @@ export default function ProdutividadeMap({
       equipeOptions: grupos.map((grupo) => grupo.chave),
       equipeLabels: Object.fromEntries(grupos.map((grupo) => [grupo.chave, grupo.rotulo])),
     };
-  }, [atividades, equipes, aliasesEquipes, aliasesIntegrantes]);
+  }, [atividades, equipes, vinculoRevisado, aliasesEquipes, aliasesIntegrantes]);
 
   const resourceToEquipe = useMemo(() => {
     const m = new Map<number, { nome: string; chave: string }>();
@@ -296,6 +302,25 @@ export default function ProdutividadeMap({
         });
       }
     });
+    return m;
+  }, [equipes, equipeLabels, aliasesEquipes, aliasesIntegrantes]);
+
+  const equipePorId = useMemo(() => {
+    const m = new Map<number, { nome: string; chave: string }>();
+    for (const equipe of equipes) {
+      const chave = equipeChaveFinal(equipe.nome_equipe, aliasesEquipes, aliasesIntegrantes);
+      m.set(equipe.id, {
+        nome:
+          equipeLabels[chave] ||
+          equipeRotuloFinal(
+            chave,
+            [{ texto: equipe.nome_equipe, qtd: 1 }],
+            aliasesEquipes,
+            aliasesIntegrantes,
+          ),
+        chave,
+      });
+    }
     return m;
   }, [equipes, equipeLabels, aliasesEquipes, aliasesIntegrantes]);
 
@@ -328,8 +353,10 @@ export default function ProdutividadeMap({
 
     for (const at of atividades) {
       if (isAtividadeAdministrativa(at.tipo_atividade)) continue;
-      // Só considera atividades de técnicos que estão em equipe
-      if (!resourceToEquipe.has(at.id_recurso)) continue;
+      const eqInfo = vinculoRevisado
+        ? equipePorId.get(at.equipe_id ?? -1)
+        : resourceToEquipe.get(at.id_recurso);
+      if (!eqInfo) continue;
       if (!at.planta) continue;
 
       const normalizedPlanta = at.planta.trim().toUpperCase();
@@ -337,9 +364,8 @@ export default function ProdutividadeMap({
       if (!coord) continue;
 
       const normSt = normalizeStatus(at.status);
-      const eqInfo = resourceToEquipe.get(at.id_recurso);
-      const eqNome = eqInfo?.nome || "Sem equipe";
-      const eqChave = eqInfo?.chave || "";
+      const eqNome = eqInfo.nome;
+      const eqChave = eqInfo.chave;
 
       // Apply filters
       if (filtroEquipes.length > 0 && !filtroEquipes.includes(eqChave)) continue;
@@ -358,7 +384,16 @@ export default function ProdutividadeMap({
     }
 
     return result;
-  }, [atividades, plantaMap, resourceToEquipe, filtroEquipes, filtroStatus, filtroTipo]);
+  }, [
+    atividades,
+    plantaMap,
+    resourceToEquipe,
+    equipePorId,
+    vinculoRevisado,
+    filtroEquipes,
+    filtroStatus,
+    filtroTipo,
+  ]);
 
   useEffect(() => {
     let tentadas = 0;
@@ -366,14 +401,20 @@ export default function ProdutividadeMap({
     let semPlanta = 0;
     for (const at of atividades) {
       if (isAtividadeAdministrativa(at.tipo_atividade)) continue;
-      if (!resourceToEquipe.has(at.id_recurso)) continue;
+      if (
+        !(vinculoRevisado
+          ? equipePorId.has(at.equipe_id ?? -1)
+          : resourceToEquipe.has(at.id_recurso))
+      ) {
+        continue;
+      }
       if (!at.planta) continue;
       tentadas++;
       if (plantaMap.has(at.planta.trim().toUpperCase())) comPlanta++;
       else semPlanta++;
     }
     setDebugInfo({ tentadas, comPlanta, semPlanta });
-  }, [atividades, plantaMap, resourceToEquipe]);
+  }, [atividades, plantaMap, resourceToEquipe, equipePorId, vinculoRevisado]);
 
   const points: Array<[number, number]> = useMemo(
     () =>

@@ -73,7 +73,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
-import { getPermissoesCargo } from "@/lib/permissoes";
+import { getPermissoesCargo, temPermissao } from "@/lib/permissoes";
 import {
   caminhoLinkPublicoProdutividade,
   podeGerenciarLinkProdutividade,
@@ -92,6 +92,7 @@ import { toast } from "sonner";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
 import { DashboardComparacao, type DashboardActions } from "@/components/produtividade-dashboard";
 import { invalidarCacheProdutividade } from "@/lib/produtividade-cache";
+import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
 import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useBaixada } from "@/lib/baixada-context";
@@ -165,6 +166,7 @@ type FieldDia = {
   baixada: Baixada;
   criado_em: string;
   observacao_geral: string;
+  vinculo_revisado?: boolean;
 };
 
 type FieldEquipe = {
@@ -178,6 +180,8 @@ type FieldAtividade = {
   id: number;
   dia_id: number;
   id_recurso: number;
+  equipe_id?: number | null;
+  coletor_origem_id_recurso?: number | null;
   id_atividade: number;
   ordem_manutencao: number;
   status: string;
@@ -624,16 +628,23 @@ function SummaryCards({
   atividades,
   numEquipes,
   tecnicosEmEquipe,
+  equipesIds,
+  vinculoRevisado,
 }: {
   atividades: FieldAtividade[];
   numEquipes: number;
   tecnicosEmEquipe: Set<number>;
+  equipesIds: Set<number>;
+  vinculoRevisado: boolean;
 }) {
   const tecnicas = atividades.filter(
     (a) =>
       !isAtividadeAdministrativa(a.tipo_atividade) &&
       // O.S. desvinculada de um ID continua contando no total do dia.
-      (a.id_recurso == null || tecnicosEmEquipe.has(a.id_recurso)),
+      (a.id_recurso == null ||
+        (vinculoRevisado
+          ? a.equipe_id != null && equipesIds.has(a.equipe_id)
+          : tecnicosEmEquipe.has(a.id_recurso))),
   );
   const { exec, susp, canc } = dedupOS(tecnicas);
   const mediaOS = numEquipes > 0 ? (exec / numEquipes).toFixed(1) : "0";
@@ -876,6 +887,7 @@ function VinculosOSCard({
 function TipoServicoChart({
   atividades,
   equipes,
+  vinculoRevisado,
   aliasesEquipes,
   aliasesIntegrantes,
   onFilterByTipo,
@@ -883,27 +895,34 @@ function TipoServicoChart({
 }: {
   atividades: FieldAtividade[];
   equipes: FieldEquipe[];
+  vinculoRevisado: boolean;
   aliasesEquipes: AliasEquipe[];
   aliasesIntegrantes: AliasIntegrante[];
   onFilterByTipo: (tipo: string | null) => void;
   filtroTipoAtivo: string | null;
 }) {
   const counts = useMemo(() => {
-    const tecSet = new Set<number>();
-    for (const eq of equipes) eq.tecnicos.forEach((t) => tecSet.add(t));
     const map: Record<string, number> = {};
     for (const k of TIPO_SERVICO_KEYS) map[k] = 0;
 
     // Considera apenas O.S. executadas (que tiveram alguma atividade
     // concluída) e conta cada ordem de manutenção uma única vez.
-    const executadas = new Map<string, { norm: string; idRecurso: number }>();
+    const executadas = new Map<string, { norm: string; atividades: FieldAtividade[] }>();
     for (const a of atividades) {
-      if (!tecSet.has(a.id_recurso)) continue;
+      if (
+        !equipes.some((equipe) =>
+          atividadePertenceEquipe(a, { id: a.dia_id, vinculo_revisado: vinculoRevisado }, equipe),
+        )
+      ) {
+        continue;
+      }
       const norm = (a.tipo_atividade || "").toUpperCase().trim();
       if (map[norm] === undefined) continue;
       const key = a.ordem_manutencao ? `om:${a.ordem_manutencao}` : `at:${a.id_atividade}`;
       if (normalizeStatus(a.status) !== "concluido") continue;
-      if (!executadas.has(key)) executadas.set(key, { norm, idRecurso: a.id_recurso });
+      const existente = executadas.get(key);
+      if (existente) existente.atividades.push(a);
+      else executadas.set(key, { norm, atividades: [a] });
     }
 
     for (const { norm } of executadas.values()) map[norm]++;
@@ -914,7 +933,7 @@ function TipoServicoChart({
       value: map[k],
       color: TIPO_SERVICO_COLORS[i],
     }));
-  }, [atividades, equipes]);
+  }, [atividades, equipes, vinculoRevisado]);
 
   const tipoEquipes = useMemo(() => {
     const porChave: Record<
@@ -924,20 +943,34 @@ function TipoServicoChart({
     for (const k of TIPO_SERVICO_KEYS) porChave[k] = {};
 
     // Mesma lógica de execução: só O.S. concluídas, cada uma contada uma vez.
-    const tecSet = new Set<number>();
-    for (const eq of equipes) eq.tecnicos.forEach((t) => tecSet.add(t));
-    const executadas = new Map<string, { norm: string; idRecurso: number }>();
+    const executadas = new Map<string, { norm: string; atividades: FieldAtividade[] }>();
     for (const a of atividades) {
-      if (!tecSet.has(a.id_recurso)) continue;
+      if (
+        !equipes.some((equipe) =>
+          atividadePertenceEquipe(a, { id: a.dia_id, vinculo_revisado: vinculoRevisado }, equipe),
+        )
+      ) {
+        continue;
+      }
       const norm = (a.tipo_atividade || "").toUpperCase().trim();
       if (!(norm in porChave)) continue;
       const key = a.ordem_manutencao ? `om:${a.ordem_manutencao}` : `at:${a.id_atividade}`;
       if (normalizeStatus(a.status) !== "concluido") continue;
-      if (!executadas.has(key)) executadas.set(key, { norm, idRecurso: a.id_recurso });
+      const existente = executadas.get(key);
+      if (existente) existente.atividades.push(a);
+      else executadas.set(key, { norm, atividades: [a] });
     }
-    for (const { norm, idRecurso } of executadas.values()) {
+    for (const { norm, atividades: linhas } of executadas.values()) {
       for (const eq of equipes) {
-        if (eq.tecnicos.includes(idRecurso)) {
+        if (
+          linhas.some((atividade) =>
+            atividadePertenceEquipe(
+              atividade,
+              { id: atividade.dia_id, vinculo_revisado: vinculoRevisado },
+              eq,
+            ),
+          )
+        ) {
           const chave = equipeChaveFinal(eq.nome_equipe, aliasesEquipes, aliasesIntegrantes);
           const grupo = porChave[norm][chave] || {
             total: 0,
@@ -965,7 +998,7 @@ function TipoServicoChart({
         ),
       ]),
     );
-  }, [atividades, equipes, aliasesEquipes, aliasesIntegrantes]);
+  }, [atividades, equipes, vinculoRevisado, aliasesEquipes, aliasesIntegrantes]);
 
   const maxVal = Math.max(...counts.map((c) => c.value), 1);
 
@@ -1054,6 +1087,7 @@ function TipoServicoChart({
 function EquipeSection({
   equipe,
   atividades,
+  vinculoRevisado,
   equipeIdx,
   justificativas,
   onSalvar,
@@ -1064,6 +1098,7 @@ function EquipeSection({
 }: {
   equipe: FieldEquipe;
   atividades: FieldAtividade[];
+  vinculoRevisado: boolean;
   equipeIdx: number;
   justificativas: FieldJustificativa[];
   onSalvar: (equipeId: number, tipo: string, idAtividade: number | null, texto: string) => void;
@@ -1076,9 +1111,10 @@ function EquipeSection({
   const color = getEquipeColor(equipeIdx);
 
   const equipeAtividades = useMemo(() => {
-    const techSet = new Set(equipe.tecnicos);
-    return atividades.filter((a) => techSet.has(a.id_recurso));
-  }, [atividades, equipe.tecnicos]);
+    return atividades.filter((a) =>
+      atividadePertenceEquipe(a, { id: a.dia_id, vinculo_revisado: vinculoRevisado }, equipe),
+    );
+  }, [atividades, equipe, vinculoRevisado]);
 
   const equipeDedup = useMemo(() => dedupOS(equipeAtividades), [equipeAtividades]);
 
@@ -1482,6 +1518,9 @@ function UploadModal({
   const [idsSemCadastro, setIdsSemCadastro] = useState<number[]>([]);
   const [dataDia, setDataDia] = useState<string | null>(null);
   const [equipes, setEquipes] = useState<{ nome: string; tecnicos: number[] }[]>([]);
+  const [equipeAmbiguaPorRecurso, setEquipeAmbiguaPorRecurso] = useState<Record<number, number>>(
+    {},
+  );
   const [error, setError] = useState<string | null>(null);
   const [salvarPadrao, setSalvarPadrao] = useState(false);
   const [padraoCarregado, setPadraoCarregado] = useState(false);
@@ -1703,6 +1742,15 @@ function UploadModal({
 
   const assigned = new Set(equipes.flatMap((e) => e.tecnicos));
   const unassigned = recursos.filter((r) => !assigned.has(r));
+  const coletoresAmbiguos = useMemo(
+    () =>
+      recursos.filter(
+        (recurso) =>
+          atividades.some((atividade) => atividade.id_recurso === recurso) &&
+          equipes.filter((equipe) => equipe.tecnicos.includes(recurso)).length > 1,
+      ),
+    [atividades, equipes, recursos],
+  );
 
   const handleSave = async () => {
     if (!dataDia) {
@@ -1718,6 +1766,16 @@ function UploadModal({
     if (existingDates.has(dataDia)) {
       toast.error(
         `Já existe um dia cadastrado com a data ${formatDateBR(dataDia)} na ${baixadaLabel(baixadaDestino)}. Abra esse dia e use "Excluir dia" antes de importar novamente.`,
+      );
+      return;
+    }
+    const coletoresSemDestino = coletoresAmbiguos.filter((recurso) => {
+      const equipeIdx = equipeAmbiguaPorRecurso[recurso];
+      return equipeIdx === undefined || !equipes[equipeIdx]?.tecnicos.includes(recurso);
+    });
+    if (coletoresSemDestino.length > 0) {
+      toast.error(
+        `Escolha a equipe das atividades para cada coletor compartilhado: ${coletoresSemDestino.join(", ")}.`,
       );
       return;
     }
@@ -1751,8 +1809,8 @@ function UploadModal({
 
       const { data: inserted, error: diaErr } = await supabase
         .from("field_dias")
-        .insert({ data: dataDia, baixada: baixadaDestino })
-        .select("id,data,baixada")
+        .insert({ data: dataDia, baixada: baixadaDestino, vinculo_revisado: true })
+        .select("id,data,baixada,vinculo_revisado")
         .single();
       if (diaErr) {
         if (diaErr.code === "23505" || (diaErr.message || "").includes("duplicate")) {
@@ -1769,13 +1827,27 @@ function UploadModal({
 
       createdDiaId = diaData.id;
 
-      const equipeRows = equipes.map((e) => ({
-        dia_id: diaData.id,
-        nome_equipe: e.nome,
-        tecnicos: e.tecnicos,
-      }));
-      const { error: eqErr } = await supabase.from("field_equipes").insert(equipeRows);
-      if (eqErr) throw new Error(eqErr.message);
+      const equipeIds: number[] = [];
+      for (const equipe of equipes) {
+        const { data: inserida, error: eqErr } = await supabase
+          .from("field_equipes")
+          .insert({ dia_id: diaData.id, nome_equipe: equipe.nome, tecnicos: equipe.tecnicos })
+          .select("id")
+          .single();
+        if (eqErr) throw new Error(eqErr.message);
+        equipeIds.push(Number(inserida.id));
+      }
+
+      const equipePorRecurso = new Map<number, number>();
+      recursos.forEach((recurso) => {
+        const indices = equipes.flatMap((equipe, index) =>
+          equipe.tecnicos.includes(recurso) ? [index] : [],
+        );
+        const indice = indices.length === 1 ? indices[0] : equipeAmbiguaPorRecurso[recurso];
+        if (indice !== undefined && equipeIds[indice] !== undefined) {
+          equipePorRecurso.set(recurso, equipeIds[indice]);
+        }
+      });
 
       // Capacidade configurada por técnico para este dia
       // O mesmo técnico pode estar em duas equipes; não duplicar (PK dia_id,id_recurso)
@@ -1835,7 +1907,12 @@ function UploadModal({
         );
       }
 
-      const ativRows = atividades.map((a) => ({ ...a, dia_id: diaData.id }));
+      const ativRows = atividades.map((a) => ({
+        ...a,
+        dia_id: diaData.id,
+        equipe_id: equipePorRecurso.get(a.id_recurso) ?? null,
+        coletor_origem_id_recurso: a.id_recurso || null,
+      }));
       const CHUNK = 500;
       for (let i = 0; i < ativRows.length; i += CHUNK) {
         const { error } = await supabase
@@ -1910,6 +1987,7 @@ function UploadModal({
     setRecursos([]);
     setDataDia(null);
     setEquipes([]);
+    setEquipeAmbiguaPorRecurso({});
     setError(null);
     setSalvarPadrao(false);
     setPadraoCarregado(false);
@@ -2025,6 +2103,43 @@ function UploadModal({
               </Button>
             </div>
 
+            {coletoresAmbiguos.length > 0 && (
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <p className="font-semibold">
+                  Escolha a equipe que receberá as atividades de cada coletor compartilhado.
+                </p>
+                {coletoresAmbiguos.map((recurso) => (
+                  <label key={recurso} className="flex flex-wrap items-center gap-2">
+                    <span>{nomeRecurso(recurso)}</span>
+                    <select
+                      className="h-8 rounded-md border border-amber-300 bg-white px-2"
+                      value={equipeAmbiguaPorRecurso[recurso] ?? ""}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setEquipeAmbiguaPorRecurso((prev) => {
+                          const next = { ...prev };
+                          if (value === "") delete next[recurso];
+                          else next[recurso] = Number(value);
+                          return next;
+                        });
+                      }}
+                    >
+                      <option value="">Selecione a equipe...</option>
+                      {equipes.flatMap((equipe, index) =>
+                        equipe.tecnicos.includes(recurso) ? (
+                          <option key={index} value={index}>
+                            {equipe.nome} · cadastro {index + 1}
+                          </option>
+                        ) : (
+                          []
+                        ),
+                      )}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            )}
+
             {/* Unassigned */}
             {unassigned.length > 0 && (
               <div className="rounded-lg border border-dashed border-slate-300 p-3">
@@ -2082,7 +2197,10 @@ function UploadModal({
                         variant="ghost"
                         size="sm"
                         className="h-6 w-6 p-0 text-red-500"
-                        onClick={() => setEquipes((p) => p.filter((_, i) => i !== eqIdx))}
+                        onClick={() => {
+                          setEquipes((p) => p.filter((_, i) => i !== eqIdx));
+                          setEquipeAmbiguaPorRecurso({});
+                        }}
                       >
                         <Trash2 className="h-3 w-3" />
                       </Button>
@@ -2231,10 +2349,16 @@ function UploadModal({
   );
 }
 
-function equipeTemTipo(eq: FieldEquipe, atividades: FieldAtividade[], tipoNorm: string): boolean {
-  const techSet = new Set(eq.tecnicos);
+function equipeTemTipo(
+  eq: FieldEquipe,
+  atividades: FieldAtividade[],
+  tipoNorm: string,
+  dia: FieldDia,
+): boolean {
   return atividades.some(
-    (a) => techSet.has(a.id_recurso) && (a.tipo_atividade || "").toUpperCase().trim() === tipoNorm,
+    (a) =>
+      atividadePertenceEquipe(a, dia, eq) &&
+      (a.tipo_atividade || "").toUpperCase().trim() === tipoNorm,
   );
 }
 
@@ -2245,12 +2369,15 @@ function DayDetail({
   onBack,
   recursosMap,
   onExcluir,
+  onSaved,
 }: {
   dia: FieldDia;
   onBack: () => void;
   recursosMap: Map<number, string>;
   onExcluir: () => void;
+  onSaved: (vinculoRevisado: boolean) => void;
 }) {
+  const { user, profile } = useAuth();
   const [atividades, setAtividades] = useState<FieldAtividade[]>([]);
   const [equipes, setEquipes] = useState<FieldEquipe[]>([]);
   const [justificativas, setJustificativas] = useState<FieldJustificativa[]>([]);
@@ -2262,16 +2389,50 @@ function DayDetail({
   const [metaOS, setMetaOS] = useState(8);
   const [filtroTipoAtivo, setFiltroTipoAtivo] = useState<string | null>(null);
   const [capMap, setCapMap] = useState<Map<number, number>>(new Map());
+  const [vinculoRevisado, setVinculoRevisado] = useState(!!dia.vinculo_revisado);
+  const [podeEditarEquipes, setPodeEditarEquipes] = useState(false);
+  const [editandoEquipes, setEditandoEquipes] = useState(false);
+  const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+  const [ordensSelecionadas, setOrdensSelecionadas] = useState<number[]>([]);
+  const [equipeDestino, setEquipeDestino] = useState("");
+  const [equipeRascunhoPorOm, setEquipeRascunhoPorOm] = useState<Record<number, number | null>>({});
+  const [marcarRevisado, setMarcarRevisado] = useState(false);
+  const [ambiguidadesPendentes, setAmbiguidadesPendentes] = useState(0);
+  const [erroAmbiguidades, setErroAmbiguidades] = useState<string | null>(null);
+  const [confirmarAmbiguidades, setConfirmarAmbiguidades] = useState(false);
   const aliases = useEquipeAliases();
+
+  useEffect(() => {
+    let ativo = true;
+    if (!profile?.cargo_id) {
+      setPodeEditarEquipes(false);
+      return () => {
+        ativo = false;
+      };
+    }
+    getPermissoesCargo(profile.cargo_id, user?.id)
+      .then((permissoes) => {
+        if (ativo) {
+          setPodeEditarEquipes(temPermissao(permissoes, "produtividade", "editar"));
+        }
+      })
+      .catch((error: unknown) => {
+        console.error("Falha ao carregar permissão para editar equipes:", error);
+        if (ativo) setPodeEditarEquipes(false);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [profile?.cargo_id, user?.id]);
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
-      const [ativRes, eqRes, justRes, plantRes, capRes] = await Promise.all([
+      const [ativRes, eqRes, justRes, plantRes, capRes, ambiguosRes] = await Promise.all([
         supabase
           .from("field_atividades")
           .select(
-            "id,dia_id,id_recurso,id_atividade,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min",
+            "id,dia_id,id_recurso,equipe_id,coletor_origem_id_recurso,id_atividade,ordem_manutencao,status,tipo_atividade,texto_breve,planta,area_trabalho,inicio,fim,duracao_min",
           )
           .eq("dia_id", dia.id),
         supabase
@@ -2284,6 +2445,11 @@ function DayDetail({
           .from("field_capacidade_dia")
           .select("id_recurso, capacidade_horas")
           .eq("dia_id", dia.id),
+        supabase
+          .from("field_vinculos_ambiguos")
+          .select("id_recurso", { count: "exact", head: true })
+          .eq("dia_id", dia.id)
+          .eq("resolvido", false),
       ]);
       if (ativRes.data) setAtividades(ativRes.data as FieldAtividade[]);
       if (eqRes.data) setEquipes(eqRes.data as FieldEquipe[]);
@@ -2291,6 +2457,13 @@ function DayDetail({
       const cap = new Map<number, number>();
       for (const c of capRes.data || []) cap.set(c.id_recurso, Number(c.capacidade_horas));
       setCapMap(cap);
+      if (ambiguosRes.error) {
+        console.error("Falha ao carregar vínculos ambíguos pendentes:", ambiguosRes.error);
+        setErroAmbiguidades(ambiguosRes.error.message);
+      } else {
+        setErroAmbiguidades(null);
+        setAmbiguidadesPendentes(ambiguosRes.count || 0);
+      }
       if (plantRes.data) {
         setPlantas(
           (
@@ -2315,6 +2488,17 @@ function DayDetail({
     load();
   }, [dia.id]);
 
+  const ordensParaMover = useMemo(() => {
+    const grupos = new Map<number, FieldAtividade[]>();
+    for (const atividade of atividades) {
+      if (!atividade.ordem_manutencao || atividade.ordem_manutencao <= 0) continue;
+      const grupo = grupos.get(atividade.ordem_manutencao) || [];
+      grupo.push(atividade);
+      grupos.set(atividade.ordem_manutencao, grupo);
+    }
+    return [...grupos.entries()].sort(([a], [b]) => a - b);
+  }, [atividades]);
+
   const plantaMap = useMemo(() => {
     const m = new Map<string, PlantaCoord>();
     for (const p of plantas) m.set(p.planta, p);
@@ -2334,9 +2518,10 @@ function DayDetail({
         variantes: new Map<string, number>(),
       };
       grupo.equipes.push(equipe);
-      const tecnicos = new Set(equipe.tecnicos);
       const osEquipe = atividades.filter(
-        (atividade) => atividade.dia_id === equipe.dia_id && tecnicos.has(atividade.id_recurso),
+        (atividade) =>
+          atividade.dia_id === equipe.dia_id &&
+          atividadePertenceEquipe(atividade, { ...dia, vinculo_revisado: vinculoRevisado }, equipe),
       );
       grupo.variantes.set(
         equipe.nome_equipe,
@@ -2355,7 +2540,7 @@ function DayDetail({
         ),
       }))
       .sort((a, b) => a.rotulo.localeCompare(b.rotulo, "pt-BR"));
-  }, [equipes, atividades, aliases.equipes, aliases.integrantes]);
+  }, [equipes, atividades, dia, vinculoRevisado, aliases.equipes, aliases.integrantes]);
 
   const handleSalvarJust = async (
     equipeId: number,
@@ -2427,6 +2612,82 @@ function DayDetail({
     }
   };
 
+  const executarEdicaoEquipes = async () => {
+    const movimentos = new Map<number | null, number[]>();
+    for (const [om, destino] of Object.entries(equipeRascunhoPorOm)) {
+      const equipeId = destino === null ? null : Number(destino);
+      const ids = atividades
+        .filter((atividade) => atividade.ordem_manutencao === Number(om))
+        .map((atividade) => atividade.id);
+      if (ids.length > 0) movimentos.set(equipeId, [...(movimentos.get(equipeId) || []), ...ids]);
+    }
+    const moverOs = [...movimentos].map(([para_equipe_id, atividade_ids]) => ({
+      para_equipe_id,
+      atividade_ids,
+    }));
+    if (moverOs.length === 0 && !(marcarRevisado && !vinculoRevisado)) {
+      setEditandoEquipes(false);
+      return;
+    }
+    if (marcarRevisado && ambiguidadesPendentes !== 0 && !confirmarAmbiguidades) {
+      toast.error("Confirme que revisou os vínculos ambíguos pendentes antes de finalizar.");
+      return;
+    }
+    if (marcarRevisado && erroAmbiguidades) {
+      toast.error(
+        "Não foi possível verificar os vínculos ambíguos. Reabra o dia e tente novamente.",
+      );
+      return;
+    }
+
+    setSalvandoEdicao(true);
+    try {
+      const { error } = await supabase.rpc("aplicar_edicao_dia", {
+        p_dia_id: dia.id,
+        p_lote_id: crypto.randomUUID(),
+        p_operacoes: {
+          mover_os: moverOs,
+          marcar_revisado: marcarRevisado,
+          confirmar_pendencias:
+            marcarRevisado && ambiguidadesPendentes !== 0 && confirmarAmbiguidades,
+        },
+      });
+      if (error) throw new Error(error.message);
+
+      const vinculoAtualizado = vinculoRevisado || marcarRevisado;
+      const destinoPorAtividade = new Map<number, number | null>();
+      for (const movimento of moverOs) {
+        for (const id of movimento.atividade_ids) {
+          destinoPorAtividade.set(id, movimento.para_equipe_id);
+        }
+      }
+      setAtividades((anteriores) =>
+        anteriores.map((atividade) =>
+          destinoPorAtividade.has(atividade.id)
+            ? { ...atividade, equipe_id: destinoPorAtividade.get(atividade.id) ?? null }
+            : atividade,
+        ),
+      );
+      setVinculoRevisado(vinculoAtualizado);
+      onSaved(vinculoAtualizado);
+      setEditandoEquipes(false);
+      setEquipeRascunhoPorOm({});
+      setOrdensSelecionadas([]);
+      setMarcarRevisado(false);
+      setConfirmarAmbiguidades(false);
+      toast.success(
+        marcarRevisado && !vinculoRevisado
+          ? "Vínculos revisados e alterações salvas."
+          : "Alterações das equipes salvas.",
+      );
+    } catch (error) {
+      console.error("Erro ao aplicar edição do dia:", error);
+      toast.error(error instanceof Error ? error.message : "Não foi possível salvar as equipes.");
+    } finally {
+      setSalvandoEdicao(false);
+    }
+  };
+
   const dateStr = new Date(dia.data + "T12:00:00").toLocaleDateString("pt-BR", {
     weekday: "long",
     day: "2-digit",
@@ -2452,7 +2713,32 @@ function DayDetail({
         <div className="flex-1">
           <h2 className="text-lg font-bold capitalize">{dateStr}</h2>
           <p className="text-xs text-slate-500">{atividades.length} atividades carregadas</p>
+          {!vinculoRevisado && (
+            <p className="mt-1 text-xs font-medium text-amber-700">
+              Vínculos não revisados — os totais continuam usando a associação legada por técnico.
+            </p>
+          )}
         </div>
+        {podeEditarEquipes && (
+          <Button
+            variant={editandoEquipes ? "outline" : "default"}
+            size="sm"
+            disabled={salvandoEdicao}
+            onClick={() => {
+              if (editandoEquipes) {
+                setEditandoEquipes(false);
+                setEquipeRascunhoPorOm({});
+                setOrdensSelecionadas([]);
+                setMarcarRevisado(false);
+                setConfirmarAmbiguidades(false);
+              } else {
+                setEditandoEquipes(true);
+              }
+            }}
+          >
+            {editandoEquipes ? "Cancelar edição" : "Editar equipes"}
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="sm"
@@ -2462,6 +2748,164 @@ function DayDetail({
           <Trash2 className="h-4 w-4 mr-1" /> Excluir dia
         </Button>
       </div>
+
+      {editandoEquipes && (
+        <Card className="border-blue-200 shadow-sm dark:border-blue-900">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Editar vínculos das O.S.</CardTitle>
+            {!vinculoRevisado && (
+              <p className="text-xs text-amber-700">
+                As mudanças ficam salvas, mas não alteram os totais até você revisar os vínculos.
+              </p>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+                value={equipeDestino}
+                onChange={(event) => setEquipeDestino(event.target.value)}
+              >
+                <option value="">Mover selecionadas para...</option>
+                {equipes.map((equipe) => (
+                  <option key={equipe.id} value={String(equipe.id)}>
+                    {equipe.nome_equipe}
+                  </option>
+                ))}
+                <option value="sem-equipe">Sem equipe</option>
+              </select>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ordensSelecionadas.length === 0 || !equipeDestino}
+                onClick={() => {
+                  const destino = equipeDestino === "sem-equipe" ? null : Number(equipeDestino);
+                  setEquipeRascunhoPorOm((anterior) => {
+                    const proximo = { ...anterior };
+                    for (const om of ordensSelecionadas) proximo[om] = destino;
+                    return proximo;
+                  });
+                  setOrdensSelecionadas([]);
+                  setEquipeDestino("");
+                }}
+              >
+                Mover para equipe
+              </Button>
+              <span className="text-xs text-slate-500">
+                {ordensSelecionadas.length} O.S. selecionada(s)
+              </span>
+            </div>
+            <div className="max-h-72 space-y-1 overflow-y-auto rounded-md border p-2">
+              {ordensParaMover.map(([om, linhas]) => {
+                const equipeIds = new Set(
+                  equipes
+                    .filter((equipe) =>
+                      linhas.some((atividade) =>
+                        atividadePertenceEquipe(
+                          atividade,
+                          { ...dia, vinculo_revisado: vinculoRevisado },
+                          equipe,
+                        ),
+                      ),
+                    )
+                    .map((equipe) => equipe.id),
+                );
+                const pendente = equipeRascunhoPorOm[om];
+                const equipeNome =
+                  pendente !== undefined
+                    ? (equipes.find((equipe) => equipe.id === pendente)?.nome_equipe ??
+                      "Sem equipe")
+                    : [...equipeIds]
+                        .map(
+                          (id) =>
+                            equipes.find((equipe) => equipe.id === id)?.nome_equipe || "Sem equipe",
+                        )
+                        .join(", ") || "Sem equipe";
+                return (
+                  <label
+                    key={om}
+                    className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <Checkbox
+                      checked={ordensSelecionadas.includes(om)}
+                      onCheckedChange={(checked) =>
+                        setOrdensSelecionadas((anteriores) =>
+                          checked === true
+                            ? [...anteriores, om]
+                            : anteriores.filter((selecionada) => selecionada !== om),
+                        )
+                      }
+                    />
+                    <span className="font-semibold">O.S. {om}</span>
+                    <span className="min-w-0 flex-1 truncate text-slate-500">
+                      {linhas[0]?.texto_breve || linhas[0]?.tipo_atividade || "Sem descrição"}
+                    </span>
+                    <span
+                      className={
+                        pendente !== undefined ? "font-medium text-blue-700" : "text-slate-500"
+                      }
+                    >
+                      {pendente !== undefined ? `→ ${equipeNome}` : equipeNome}
+                    </span>
+                  </label>
+                );
+              })}
+              {ordensParaMover.length === 0 && (
+                <p className="p-2 text-xs text-slate-500">Nenhuma O.S. encontrada neste dia.</p>
+              )}
+            </div>
+            {!vinculoRevisado && (
+              <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                {erroAmbiguidades ? (
+                  <p className="font-medium text-red-700">
+                    Não foi possível verificar vínculos ambíguos ({erroAmbiguidades}). Reabra o dia
+                    antes de marcar como revisado.
+                  </p>
+                ) : (
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <Checkbox
+                      checked={marcarRevisado}
+                      onCheckedChange={(checked) => setMarcarRevisado(checked === true)}
+                    />
+                    <span className="font-medium">
+                      Revisar vínculos e usar as equipes selecionadas nos totais
+                    </span>
+                  </label>
+                )}
+                {!erroAmbiguidades && marcarRevisado && ambiguidadesPendentes > 0 && (
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <Checkbox
+                      checked={confirmarAmbiguidades}
+                      onCheckedChange={(checked) => setConfirmarAmbiguidades(checked === true)}
+                    />
+                    Confirmo que revisei os {ambiguidadesPendentes} vínculo(s) ambíguo(s)
+                    pendente(s).
+                  </label>
+                )}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 border-t pt-3">
+              <Button
+                variant="outline"
+                disabled={salvandoEdicao}
+                onClick={() => {
+                  setEditandoEquipes(false);
+                  setEquipeRascunhoPorOm({});
+                  setOrdensSelecionadas([]);
+                  setMarcarRevisado(false);
+                  setConfirmarAmbiguidades(false);
+                }}
+              >
+                Cancelar
+              </Button>
+              <Button disabled={salvandoEdicao} onClick={() => void executarEdicaoEquipes()}>
+                {salvandoEdicao && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+                Salvar
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Summary Cards */}
       <SummaryCards
@@ -2474,6 +2918,8 @@ function DayDetail({
           ).size
         }
         tecnicosEmEquipe={new Set(equipes.flatMap((eq) => eq.tecnicos))}
+        equipesIds={new Set(equipes.map((equipe) => equipe.id))}
+        vinculoRevisado={vinculoRevisado}
       />
 
       {/* Vínculos de O.S. */}
@@ -2513,7 +2959,14 @@ function DayDetail({
                       <td className="pr-3 py-1">
                         {(() => {
                           const nome = equipes.find((e) =>
-                            e.tecnicos.includes(a.id_recurso),
+                            atividadePertenceEquipe(
+                              a,
+                              {
+                                ...dia,
+                                vinculo_revisado: vinculoRevisado,
+                              },
+                              e,
+                            ),
                           )?.nome_equipe;
                           if (!nome) return "—";
                           const chave = equipeChaveFinal(
@@ -2551,6 +3004,7 @@ function DayDetail({
           atividades={atividades}
           plantaMap={plantaMap}
           equipes={equipes}
+          vinculoRevisado={vinculoRevisado}
           recursosMap={recursosMap}
           aliasesEquipes={aliases.equipes}
           aliasesIntegrantes={aliases.integrantes}
@@ -2567,6 +3021,7 @@ function DayDetail({
       <TipoServicoChart
         atividades={atividades}
         equipes={equipes}
+        vinculoRevisado={vinculoRevisado}
         aliasesEquipes={aliases.equipes}
         aliasesIntegrantes={aliases.integrantes}
         onFilterByTipo={setFiltroTipoAtivo}
@@ -2611,7 +3066,10 @@ function DayDetail({
               const equipesVisiveis = grupo.equipes.filter((equipe) => {
                 if (!filtroTipoAtivo) return true;
                 const norm = filtroTipoAtivo.toUpperCase().trim();
-                return equipeTemTipo(equipe, atividades, norm);
+                return equipeTemTipo(equipe, atividades, norm, {
+                  ...dia,
+                  vinculo_revisado: vinculoRevisado,
+                });
               });
               if (equipesVisiveis.length === 0) return null;
               return (
@@ -2627,6 +3085,7 @@ function DayDetail({
                       key={equipe.id}
                       equipe={equipe}
                       atividades={atividades}
+                      vinculoRevisado={vinculoRevisado}
                       equipeIdx={indice}
                       justificativas={justificativas}
                       onSalvar={handleSalvarJust}
@@ -2750,7 +3209,7 @@ function ProdutividadePage() {
     setLoading(true);
     let q = supabase
       .from("field_dias")
-      .select("id,data,baixada,criado_em,observacao_geral")
+      .select("id,data,baixada,criado_em,observacao_geral,vinculo_revisado")
       .order("data", { ascending: false })
       .order("baixada", { ascending: true });
     q = applyBaixadaFilter(q, baixadaSel);
@@ -3002,6 +3461,13 @@ function ProdutividadePage() {
             onBack={() => setSelectedDia(null)}
             recursosMap={recursosMap}
             onExcluir={() => setDeletingDia(selectedDia)}
+            onSaved={(vinculoRevisado) => {
+              setSelectedDia((atual) =>
+                atual ? { ...atual, vinculo_revisado: vinculoRevisado } : atual,
+              );
+              invalidarCacheProdutividade();
+              void loadDias();
+            }}
           />
         </div>
 
