@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -62,7 +63,7 @@ export function BaixadaProvider({
     }
   }, [userId, superintendencia]);
 
-  const setSelecionada = (value: SelecaoBaixada) => {
+  const setSelecionada = useCallback((value: SelecaoBaixada) => {
     manualmenteSelecionada.current = true;
     setSelecionadaState(value);
     try {
@@ -70,7 +71,7 @@ export function BaixadaProvider({
     } catch {
       // storage indisponível: mantém só em memória
     }
-  };
+  }, []);
 
   // Sincroniza entre abas/janelas sem perder a seleção local.
   useEffect(() => {
@@ -90,7 +91,7 @@ export function BaixadaProvider({
 
   const value = useMemo(
     () => ({ selecionada, setSelecionada, habilitadaNaRota }),
-    [selecionada, habilitadaNaRota],
+    [selecionada, setSelecionada, habilitadaNaRota],
   );
 
   return <BaixadaContext.Provider value={value}>{children}</BaixadaContext.Provider>;

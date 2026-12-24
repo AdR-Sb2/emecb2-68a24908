@@ -1255,7 +1255,7 @@ function AdminPage() {
                                       key={p.id}
                                       className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-[#334155] dark:bg-[#0f172a]"
                                     >
-                                      <div className="flex min-w-0 items-center gap-2 p-2">
+                                      <div className="flex min-w-0 items-center gap-2 p-3">
                                         <button
                                           onClick={() => toggleExpandPainelPerms(p.id)}
                                           aria-expanded={expanded}
@@ -1275,7 +1275,7 @@ function AdminPage() {
                                             aria-valuemin={0}
                                             aria-valuemax={100}
                                             aria-valuenow={completion}
-                                            className="mt-1 block h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-[#334155]"
+                                            className="mt-1.5 block h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-[#334155]"
                                           >
                                             <span
                                               className={`block h-full rounded-full transition-[width] ${progressColor}`}
@@ -1290,6 +1290,31 @@ function AdminPage() {
                                           aria-label={`Habilitar painel ${p.nome_exibicao}`}
                                           className="h-4 w-4 shrink-0 accent-[#0ea5e9]"
                                         />
+                                      </div>
+                                      <div className="flex min-w-0 flex-wrap gap-1.5 px-3 pb-3">
+                                        {painelPerms.slice(0, 3).map((permission) => {
+                                          const selected =
+                                            permission.id > 0 &&
+                                            newCargoPermissoes.includes(permission.id);
+                                          return (
+                                            <span
+                                              key={`preview-${permission.key}`}
+                                              title={`${selected ? "Selecionada" : "Não selecionada"}: ${permission.label}`}
+                                              className={`max-w-full rounded border px-1.5 py-0.5 text-[10px] leading-tight whitespace-normal break-words ${
+                                                selected
+                                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                                  : "border-slate-300 text-slate-500 dark:border-[#475569] dark:text-[#94a3b8]"
+                                              }`}
+                                            >
+                                              {selected ? "✓" : "○"} {permission.label}
+                                            </span>
+                                          );
+                                        })}
+                                        {painelPerms.length > 3 && (
+                                          <span className="self-center text-[10px] text-slate-500 dark:text-[#94a3b8]">
+                                            +{painelPerms.length - 3}
+                                          </span>
+                                        )}
                                       </div>
                                       {expanded && newCargoPaineis.includes(p.id) && (
                                         <div className="min-w-0 border-t border-slate-200 p-2 dark:border-[#334155]">

@@ -40,6 +40,17 @@ import {
 } from "lucide-react";
 import { NavVoltarHome } from "@/components/nav-voltar-home";
 import { SeletorBaixada } from "@/components/seletor-baixada";
+import { useBaixadaOpcional } from "@/lib/baixada-context";
+import { baixadaSelecionadaEhRegistro, type Baixada, type SelecaoBaixada } from "@/lib/baixada";
+import {
+  baixadaParaChaveUi,
+  baixadaParaRowId,
+  baixadasParaSelecao,
+  chavesStorageBacklog,
+  respPadraoBacklog,
+  rowIdParaBaixada,
+  rowIdsParaSelecao,
+} from "@/lib/backlog-baixada";
 import { OsInfoIcon } from "@/components/os-info-icon";
 import logoHeader from "@/assets/logo-branca.png";
 import rawData from "@/data/backlog.json";
@@ -168,11 +179,43 @@ export function abbreviateAtividade(name: string | null | undefined): string {
   return s;
 }
 
-const STORAGE_KEY_BUCKET = "backlog_data_bucket_v1";
+// Chaves atuais pertencem à B2; a B1 tem chaves próprias (src/lib/backlog-baixada.ts).
 const STORAGE_KEY = "backlog_data_v1";
-const STORAGE_KEY_PLANO = "backlog_data_plano_v1";
-const STORAGE_KEY_ACTIVE = "backlog_import_active_v1";
-const VIEW_STORAGE_KEY = "backlog_saved_views_v1";
+
+type DatasetBaixada = {
+  bucket: Row[];
+  plano: Row[];
+  bucketCustom: boolean;
+  planoCustom: boolean;
+};
+const datasetVazia = (): DatasetBaixada => ({
+  bucket: [],
+  plano: [],
+  bucketCustom: false,
+  planoCustom: false,
+});
+
+function lerImportTypeLocal(baixada: Baixada): "bucket" | "planejamento" | null {
+  try {
+    const t =
+      localStorage.getItem(chavesStorageBacklog(baixada).active) ||
+      (baixada === 2 ? localStorage.getItem("backlog:importType") : null);
+    return t === "bucket" || t === "planejamento" ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function lerArrayLocal(key: string): Row[] | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Row[];
+    return Array.isArray(parsed) && parsed.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---------- status de execução da O.S. (editável na tabela) ----------
 type StatusExecucao = "Pendente" | "Executada" | "Cancelada" | "Programada";
@@ -428,9 +471,11 @@ type Enriched = {
   statusExec: StatusExecucao;
   lat: number | null;
   lon: number | null;
+  /** Linha de origem em `backlog_dados` (para onde edições devem voltar). */
+  origemBaixada: Baixada | null;
 };
 
-function enrich(rows: Row[], now: Date): Enriched[] {
+function enrich(rows: Row[], now: Date, origemPorRow?: WeakMap<Row, Baixada>): Enriched[] {
   return rows.map((r) => {
     const planta = r.PLANTA || "";
     const plantaShort = planta.split(" - ")[0].trim() || planta;
@@ -469,6 +514,7 @@ function enrich(rows: Row[], now: Date): Enriched[] {
       statusExec: statusExecucaoDe(r),
       lat: parseLat(r["Coordenada Y"]),
       lon: parseLon(r["Coordenada X"]),
+      origemBaixada: origemPorRow?.get(r) ?? null,
     };
   });
 }
@@ -660,25 +706,51 @@ function ComboboxSearch({
 // Exportada para /backlog/publico/$token — a página pública é ESTA página,
 // apenas protegida pelo token (mesmos botões de importar/exportar/rota).
 export function BacklogPage() {
+  const { selecionada: baixadaSel, setSelecionada: setBaixadaSelecionada } = useBaixadaOpcional();
+  const baixadaChave = baixadaParaChaveUi(baixadaSel);
+  const baixadasAtivas = useMemo(() => baixadasParaSelecao(baixadaSel), [baixadaSel]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [backlogTab, setBacklogTab] = useState<"backlog" | "planejamento">("backlog");
-  const [dataBucket, setDataBucket] = useState<Row[]>(DATA);
-  const [dataPlano, setDataPlano] = useState<Row[]>([]);
-  // Marca o que já foi importado/carregado de verdade por dataset: o dataset
-  // de exemplo (DATA) nunca é publicado no banco compartilhado.
-  const [bucketCustom, setBucketCustom] = useState(false);
-  const [planoCustom, setPlanoCustom] = useState(false);
+  // Uma entrada por linha de `backlog_dados` (1 = B2, 2 = B1). Nunca se mistura
+  // dado de uma baixada na outra; "Baixada" (todas) junta só na renderização.
+  const [datasets, setDatasets] = useState<Record<Baixada, DatasetBaixada>>(() => ({
+    1: datasetVazia(),
+    2: datasetVazia(),
+  }));
+  const datasetsRef = useRef(datasets);
+  datasetsRef.current = datasets;
+
+  const origemPorRow = useMemo(() => {
+    const mapa = new WeakMap<Row, Baixada>();
+    for (const b of baixadasAtivas) {
+      for (const r of datasets[b].bucket) mapa.set(r, b);
+      for (const r of datasets[b].plano) mapa.set(r, b);
+    }
+    return mapa;
+  }, [datasets, baixadasAtivas]);
+
+  const dataBucket = useMemo(() => {
+    const rows = baixadasAtivas.flatMap((b) => datasets[b].bucket);
+    // O dataset de exemplo legado pertence somente à B2; B1 sem dados fica vazia.
+    return rows.length ? rows : baixadaSel === 2 ? DATA : [];
+  }, [datasets, baixadasAtivas, baixadaSel]);
+  const dataPlano = useMemo(
+    () => baixadasAtivas.flatMap((b) => datasets[b].plano),
+    [datasets, baixadasAtivas],
+  );
+  const bucketCustom = baixadasAtivas.some((b) => datasets[b].bucketCustom);
+  const planoCustom = baixadasAtivas.some((b) => datasets[b].planoCustom);
   const hasCustomData = bucketCustom || planoCustom;
   // No Planejamento semanal dá pra cruzar com o Bucket do Field:
   // "todas" | "programaveis" (O.M. que também está no Bucket) | "fora" (não está).
   const [filtroBucket, setFiltroBucket] = useState<"todas" | "programaveis" | "fora">("todas");
-  const [importType, setImportType] = useState<"bucket" | "planejamento">(() => {
-    try {
-      return (localStorage.getItem("backlog:importType") as "bucket" | "planejamento") || "bucket";
-    } catch {
-      return "bucket";
-    }
-  });
+  const [importTypePorBaixada, setImportTypePorBaixada] = useState<
+    Record<Baixada, "bucket" | "planejamento">
+  >(() => ({
+    1: lerImportTypeLocal(1) ?? "bucket",
+    2: lerImportTypeLocal(2) ?? "bucket",
+  }));
+  const importType = importTypePorBaixada[baixadaChave];
   const data = importType === "bucket" ? dataBucket : dataPlano;
   const [importMeta, setImportMeta] = useState<{
     tipo: "bucket" | "planejamento";
@@ -695,24 +767,24 @@ export function BacklogPage() {
   const [activeRouteTab, setActiveRouteTab] = useState<number>(0);
   useEffect(() => setMounted(true), []);
 
-  // Assinatura dos dados compartilhados — evita re-render quando nada mudou.
-  const lastSharedDados = useRef<string>("");
-  // Marca quando o usuário importou localmente: evita que o polling do
-  // Supabase desfaça a importação quando o upsert falha (RLS/offline).
-  const lastLocalWriteAt = useRef<number>(0);
-  // true quando a pessoa escolheu o dataset na mão (não deve ser "puxada"
-  // da equipe no carregamento seguinte).
-  const tipoEscolhidoRef = useRef(false);
+  // Assinatura dos dados compartilhados por linha — evita re-render quando nada mudou.
+  const lastSharedDados = useRef<Record<number, string>>({});
+  // Marca quando o usuário importou localmente (por linha): evita que o polling
+  // do Supabase desfaça a importação quando o upsert falha (RLS/offline).
+  const lastLocalWriteAt = useRef<Record<number, number>>({});
+  // true quando a pessoa escolheu o dataset na mão, por baixada.
+  const tipoEscolhidoRef = useRef<Record<Baixada, boolean>>({ 1: false, 2: false });
 
-  const escolherTipo = (t: "bucket" | "planejamento") => {
-    tipoEscolhidoRef.current = true;
-    setImportType(t);
+  const escolherTipoPara = useCallback((baixada: Baixada, t: "bucket" | "planejamento") => {
+    tipoEscolhidoRef.current[baixada] = true;
+    setImportTypePorBaixada((prev) => ({ ...prev, [baixada]: t }));
     try {
-      localStorage.setItem(STORAGE_KEY_ACTIVE, t);
+      localStorage.setItem(chavesStorageBacklog(baixada).active, t);
     } catch {
       // ignore
     }
-  };
+  }, []);
+  const escolherTipo = (t: "bucket" | "planejamento") => escolherTipoPara(baixadaChave, t);
 
   // ---------- link público do Backlog (mesmo esquema do Dashboard) ----------
   const [linkToken, setLinkToken] = useState<string | null>(null);
@@ -777,77 +849,6 @@ export function BacklogPage() {
     }
   };
 
-  useEffect(() => {
-    (async () => {
-      let compartilhado = false;
-      let remoto: DadosCompartilhados | null = null;
-      try {
-        const { data, error } = await supabase
-          .from("backlog_dados")
-          .select("dados")
-          .eq("id", 1)
-          .single();
-        remoto = error ? null : parseDadosCompartilhados(data?.dados);
-        if (remoto) {
-          lastSharedDados.current = JSON.stringify(remoto);
-          compartilhado = true;
-          if (remoto.bucket) {
-            setDataBucket(remoto.bucket);
-            setBucketCustom(true);
-          }
-          if (remoto.plano) {
-            setDataPlano(remoto.plano);
-            setPlanoCustom(true);
-          }
-        }
-      } catch {
-        // tabela ainda não criada no deploy → segue com o dado local
-      }
-      if (!compartilhado) {
-        // Chave nova; a chave legada guarda o mesmo bucket de versões antigas.
-        for (const key of [STORAGE_KEY_BUCKET, STORAGE_KEY]) {
-          try {
-            const raw = localStorage.getItem(key);
-            if (raw) {
-              const parsed = JSON.parse(raw) as Row[];
-              if (Array.isArray(parsed) && parsed.length) {
-                setDataBucket(parsed);
-                setBucketCustom(true);
-                break;
-              }
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY_PLANO);
-        if (raw) {
-          const parsed = JSON.parse(raw) as Row[];
-          if (Array.isArray(parsed) && parsed.length) {
-            setDataPlano(parsed);
-            setPlanoCustom(true);
-          }
-        }
-      } catch {
-        // ignore
-      }
-      try {
-        const t =
-          localStorage.getItem(STORAGE_KEY_ACTIVE) || localStorage.getItem("backlog:importType");
-        if (t === "bucket" || t === "planejamento") {
-          setImportType(t);
-          tipoEscolhidoRef.current = true;
-        }
-      } catch {
-        // ignore
-      }
-      // Quem nunca escolheu o dataset vê o que a equipe acabou de importar.
-      if (!tipoEscolhidoRef.current && remoto?.importType) setImportType(remoto.importType);
-    })();
-  }, []);
-
   const bucketOms = useMemo(
     () => new Set(dataBucket.map((r) => String(r["Ordem de Manutenção"] || "").trim())),
     [dataBucket],
@@ -866,76 +867,159 @@ export function BacklogPage() {
     });
   }, [data, importType, filtroBucket, bucketOms]);
 
-  // Sincroniza automaticamente com o bucket compartilhado (quando outra
-  // pessoa faz upload, todos recebem sem precisar importar ou recarregar).
+  // Carrega e sincroniza somente as linhas de `backlog_dados` da baixada
+  // selecionada (id=1 → B2, id=2 → B1; "todas" lê as duas só para exibição).
+  // A atualização automática segue exatamente a mesma regra.
   useEffect(() => {
-    const carregar = async () => {
+    let vivo = true;
+    const ids = rowIdsParaSelecao(baixadaSel);
+    const carregar = async (inicial: boolean) => {
+      const remotos = new Map<Baixada, { payload: DadosCompartilhados; atualizadoEm: string }>();
       try {
-        const { data, error } = await supabase
-          .from("backlog_dados")
-          .select("dados, atualizado_em")
-          .eq("id", 1)
-          .single();
-        if (error) return;
-        const bruto = data?.dados;
-        const payload = parseDadosCompartilhados(bruto);
-        if (!payload) return;
-        // Não desfaz uma importação local: só aceita dado remoto mais recente.
-        if (lastLocalWriteAt.current > 0) {
-          const remoto = Date.parse(data?.atualizado_em ?? "");
-          if (!Number.isFinite(remoto) || remoto <= lastLocalWriteAt.current) return;
-        }
-        const sig = JSON.stringify(payload);
-        if (sig !== lastSharedDados.current) {
-          lastSharedDados.current = sig;
-          if (payload.bucket) {
-            setDataBucket(payload.bucket);
-            setBucketCustom(true);
+        const q = supabase.from("backlog_dados").select("id, dados, atualizado_em");
+        const { data, error } = ids.length === 1 ? await q.eq("id", ids[0]) : await q.in("id", ids);
+        if (!error && Array.isArray(data)) {
+          for (const linha of data) {
+            const b = rowIdParaBaixada(linha.id);
+            const payload = parseDadosCompartilhados(linha.dados);
+            if (b !== null && payload) {
+              remotos.set(b, { payload, atualizadoEm: linha.atualizado_em ?? "" });
+            }
           }
-          if (payload.plano) {
-            setDataPlano(payload.plano);
-            setPlanoCustom(true);
-          }
-          if (!tipoEscolhidoRef.current && payload.importType) setImportType(payload.importType);
         }
       } catch {
-        // tabela ainda não criada no deploy → segue sem sincronizar
+        // tabela ainda não criada no deploy → segue com o dado local
       }
-    };
-    const id = setInterval(carregar, 20_000);
-    window.addEventListener("focus", carregar);
-    carregar();
-    return () => {
-      clearInterval(id);
-      window.removeEventListener("focus", carregar);
-    };
-  }, []);
+      if (!vivo) return;
 
-  // Publica os DOIS datasets no Supabase e mantém o localStorage em dia.
+      const base = datasetsRef.current;
+      const nextDatasets: Record<Baixada, DatasetBaixada> = { ...base };
+      let mudou = false;
+      for (const b of baixadasAtivas) {
+        const rowId = baixadaParaRowId(b);
+        const remoto = remotos.get(b);
+        const atual = base[b];
+        let proximo: DatasetBaixada = atual;
+
+        if (remoto) {
+          const sig = JSON.stringify(remoto.payload);
+          const escritaLocal = lastLocalWriteAt.current[rowId] ?? 0;
+          const remotoTs = Date.parse(remoto.atualizadoEm);
+          const aceitaRemoto =
+            escritaLocal === 0 || (Number.isFinite(remotoTs) && remotoTs > escritaLocal);
+          if (aceitaRemoto && sig !== lastSharedDados.current[rowId]) {
+            lastSharedDados.current[rowId] = sig;
+            proximo = {
+              bucket: remoto.payload.bucket ?? atual.bucket,
+              plano: remoto.payload.plano ?? atual.plano,
+              bucketCustom: remoto.payload.bucket ? true : atual.bucketCustom,
+              planoCustom: remoto.payload.plano ? true : atual.planoCustom,
+            };
+          }
+        }
+
+        if (inicial) {
+          const chaves = chavesStorageBacklog(b);
+          let bucket = proximo.bucket;
+          let bucketCustom = proximo.bucketCustom;
+          if (!remoto?.payload.bucket && !bucketCustom) {
+            for (const key of chaves.bucketLegado) {
+              const rows = lerArrayLocal(key);
+              if (rows) {
+                bucket = rows;
+                bucketCustom = true;
+                break;
+              }
+            }
+          }
+          let plano = proximo.plano;
+          let planoCustom = proximo.planoCustom;
+          if (!remoto?.payload.plano && !planoCustom) {
+            const rows = lerArrayLocal(chaves.plano);
+            if (rows) {
+              plano = rows;
+              planoCustom = true;
+            }
+          }
+          proximo = { bucket, plano, bucketCustom, planoCustom };
+          const typeLocal = lerImportTypeLocal(b);
+          if (typeLocal) tipoEscolhidoRef.current[b] = true;
+        }
+
+        if (
+          proximo.bucket !== atual.bucket ||
+          proximo.plano !== atual.plano ||
+          proximo.bucketCustom !== atual.bucketCustom ||
+          proximo.planoCustom !== atual.planoCustom
+        ) {
+          nextDatasets[b] = proximo;
+          mudou = true;
+        }
+      }
+      if (mudou) {
+        datasetsRef.current = nextDatasets;
+        setDatasets(nextDatasets);
+      }
+      // Quem nunca escolheu o dataset vê o que a equipe acabou de importar.
+      setImportTypePorBaixada((prev) => {
+        let next = prev;
+        for (const b of baixadasAtivas) {
+          if (!tipoEscolhidoRef.current[b]) {
+            const t = remotos.get(b)?.payload.importType;
+            if (t && next[b] !== t) next = { ...next, [b]: t };
+          }
+        }
+        return next;
+      });
+    };
+
+    void carregar(true);
+    const id = setInterval(() => void carregar(false), 20_000);
+    const onFocus = () => void carregar(false);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      vivo = false;
+      clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [baixadaSel, baixadasAtivas]);
+
+  const atualizarDataset = (baixada: Baixada, parcial: Partial<DatasetBaixada>) => {
+    const atual = datasetsRef.current[baixada];
+    const proximo = { ...atual, ...parcial };
+    datasetsRef.current = { ...datasetsRef.current, [baixada]: proximo };
+    setDatasets(datasetsRef.current);
+  };
+
+  // Publica os DOIS datasets de UMA baixada na linha correspondente de
+  // `backlog_dados` e mantém o localStorage dessa baixada em dia.
   // `ok` diz o que pode ser publicado — o dataset de exemplo nunca é publicado.
   const persistirCompartilhado = async (
+    baixada: Baixada,
     bucket: Row[],
     plano: Row[],
     tipo: "bucket" | "planejamento",
     ok: { bucket: boolean; plano: boolean },
   ): Promise<string | null> => {
+    const rowId = baixadaParaRowId(baixada);
+    const chaves = chavesStorageBacklog(baixada);
     // null = salvo no banco; string = motivo da falha (mostrado ao usuário).
     let bucketFinal: Row[] | null = ok.bucket && bucket.length ? bucket : null;
     let planoFinal: Row[] | null = ok.plano && plano.length ? plano : null;
     try {
-      if (bucket.length) localStorage.setItem(STORAGE_KEY_BUCKET, JSON.stringify(bucket));
-      if (plano.length) localStorage.setItem(STORAGE_KEY_PLANO, JSON.stringify(plano));
+      if (bucket.length) localStorage.setItem(chaves.bucket, JSON.stringify(bucket));
+      if (plano.length) localStorage.setItem(chaves.plano, JSON.stringify(plano));
     } catch {
       // ignore
     }
-    // Preserva o dataset que NÃO estamos substituindo: quem importa só o
-    // Planejamento não apaga o Bucket da equipe (e vice-versa).
+    // Preserva o dataset que NÃO estamos substituindo, lendo SOMENTE a linha
+    // desta baixada: nunca publica dado de uma baixada na outra.
     if (!bucketFinal || !planoFinal) {
       try {
         const { data } = await supabase
           .from("backlog_dados")
           .select("dados")
-          .eq("id", 1)
+          .eq("id", rowId)
           .maybeSingle();
         const atual = parseDadosCompartilhados(data?.dados);
         if (!bucketFinal && atual?.bucket) bucketFinal = atual.bucket;
@@ -951,13 +1035,13 @@ export function BacklogPage() {
       importType: tipo,
     };
     const normalizado = parseDadosCompartilhados(payload);
-    lastSharedDados.current = normalizado ? JSON.stringify(normalizado) : "";
+    lastSharedDados.current[rowId] = normalizado ? JSON.stringify(normalizado) : "";
     let erroDb: string | null = null;
     try {
       const { error } = await supabase
         .from("backlog_dados")
         .upsert(
-          { id: 1, dados: payload, atualizado_em: new Date().toISOString() },
+          { id: rowId, dados: payload, atualizado_em: new Date().toISOString() },
           { onConflict: "id" },
         );
       if (error) throw error;
@@ -971,19 +1055,24 @@ export function BacklogPage() {
         dbErr,
       );
     }
-    lastLocalWriteAt.current = Date.now();
+    lastLocalWriteAt.current[rowId] = Date.now();
     return erroDb;
   };
 
   // ---------- Status da Execução (coluna editável da tabela) ----------
-  const statusTimer = useRef<number | null>(null);
+  // Debounce por baixada: no modo "Baixada" (B1+B2) uma edição em cada linha
+  // não pode cancelar a gravação da outra.
+  const statusTimers = useRef<Record<Baixada, number | null>>({ 1: null, 2: null });
   useEffect(
     () => () => {
-      if (statusTimer.current) window.clearTimeout(statusTimer.current);
+      for (const b of [1, 2] as Baixada[]) {
+        if (statusTimers.current[b]) window.clearTimeout(statusTimers.current[b]!);
+      }
     },
     [],
   );
-  const alterarStatusExecucao = (om: string, novo: StatusExecucao) => {
+  const alterarStatusExecucao = (om: string, novo: StatusExecucao, origem: Baixada | null) => {
+    const destino = origem ?? baixadaChave;
     const alvo = String(om || "").trim();
     const upd = (arr: Row[]) =>
       arr.map((r) =>
@@ -991,28 +1080,32 @@ export function BacklogPage() {
           ? { ...r, [COL_STATUS_EXEC]: novo }
           : r,
       );
+    const atual = datasetsRef.current[destino];
     const ehBucket = importType === "bucket";
-    const nextBucket = ehBucket ? upd(dataBucket) : dataBucket;
-    const nextPlano = ehBucket ? dataPlano : upd(dataPlano);
-    if (ehBucket) {
-      setDataBucket(nextBucket);
-      setBucketCustom(true);
-    } else {
-      setDataPlano(nextPlano);
-      setPlanoCustom(true);
-    }
+    const nextBucket = ehBucket ? upd(atual.bucket) : atual.bucket;
+    const nextPlano = ehBucket ? atual.plano : upd(atual.plano);
+    const proximo: DatasetBaixada = {
+      bucket: nextBucket,
+      plano: nextPlano,
+      bucketCustom: ehBucket ? true : atual.bucketCustom,
+      planoCustom: !ehBucket ? true : atual.planoCustom,
+    };
+    datasetsRef.current = { ...datasetsRef.current, [destino]: proximo };
+    setDatasets(datasetsRef.current);
+    const chaves = chavesStorageBacklog(destino);
     try {
       localStorage.setItem(
-        ehBucket ? STORAGE_KEY_BUCKET : STORAGE_KEY_PLANO,
+        ehBucket ? chaves.bucket : chaves.plano,
         JSON.stringify(ehBucket ? nextBucket : nextPlano),
       );
     } catch {
       // ignore
     }
-    const ok = { bucket: bucketCustom || ehBucket, plano: planoCustom || !ehBucket };
-    if (statusTimer.current) window.clearTimeout(statusTimer.current);
-    statusTimer.current = window.setTimeout(() => {
-      void persistirCompartilhado(nextBucket, nextPlano, importType, ok).then((erro) => {
+    const ok = { bucket: atual.bucketCustom || ehBucket, plano: atual.planoCustom || !ehBucket };
+    const tipo = importType;
+    if (statusTimers.current[destino]) window.clearTimeout(statusTimers.current[destino]!);
+    statusTimers.current[destino] = window.setTimeout(() => {
+      void persistirCompartilhado(destino, nextBucket, nextPlano, tipo, ok).then((erro) => {
         if (erro) console.warn("Status não foi publicado para a equipe:", erro);
       });
     }, 600);
@@ -1030,30 +1123,59 @@ export function BacklogPage() {
           ? { ...r, [COL_STATUS_EXEC]: "Pendente" }
           : r,
       );
-    const nextBucket = upd(dataBucket);
-    const nextPlano = upd(dataPlano);
-    const antes = qtdProgramadas(dataBucket) + qtdProgramadas(dataPlano);
-    const depois = qtdProgramadas(nextBucket) + qtdProgramadas(nextPlano);
+    const alteracoes = baixadasAtivas.map((b) => {
+      const atual = datasetsRef.current[b];
+      const nextBucket = upd(atual.bucket);
+      const nextPlano = upd(atual.plano);
+      return {
+        b,
+        atual,
+        nextBucket,
+        nextPlano,
+        antesBucket: qtdProgramadas(atual.bucket),
+        antesPlano: qtdProgramadas(atual.plano),
+      };
+    });
+    const antes = alteracoes.reduce((s, a) => s + a.antesBucket + a.antesPlano, 0);
     setConfirmResetProg(false);
-    if (antes === depois) {
+    if (antes === 0) {
       toast.info("Nenhuma O.S. com status Programada.");
       return;
     }
-    setDataBucket(nextBucket);
-    setDataPlano(nextPlano);
-    setBucketCustom(true);
-    setPlanoCustom(true);
-    try {
-      localStorage.setItem(STORAGE_KEY_BUCKET, JSON.stringify(nextBucket));
-      localStorage.setItem(STORAGE_KEY_PLANO, JSON.stringify(nextPlano));
-    } catch {
-      // ignore
+    const proximos = { ...datasetsRef.current };
+    for (const a of alteracoes) {
+      const bucketCustom = a.atual.bucketCustom || a.antesBucket > 0;
+      const planoCustom = a.atual.planoCustom || a.antesPlano > 0;
+      proximos[a.b] = {
+        bucket: a.nextBucket,
+        plano: a.nextPlano,
+        bucketCustom,
+        planoCustom,
+      };
+      const chaves = chavesStorageBacklog(a.b);
+      try {
+        if (a.antesBucket) localStorage.setItem(chaves.bucket, JSON.stringify(a.nextBucket));
+        if (a.antesPlano) localStorage.setItem(chaves.plano, JSON.stringify(a.nextPlano));
+      } catch {
+        // ignore
+      }
     }
-    const erro = await persistirCompartilhado(nextBucket, nextPlano, importType, {
-      bucket: true,
-      plano: true,
-    });
-    if (erro) toast.error(`${antes} O.S. resetadas só neste navegador: ${erro}`);
+    datasetsRef.current = proximos;
+    setDatasets(proximos);
+    const erros = (
+      await Promise.all(
+        alteracoes
+          .filter((a) => a.antesBucket || a.antesPlano)
+          .map((a) =>
+            persistirCompartilhado(a.b, a.nextBucket, a.nextPlano, importType, {
+              bucket: a.atual.bucketCustom || a.antesBucket > 0,
+              plano: a.atual.planoCustom || a.antesPlano > 0,
+            }),
+          ),
+      )
+    ).filter(Boolean);
+    if (erros.length)
+      toast.error(`${antes} O.S. resetadas só neste navegador: ${erros.join("; ")}`);
     else toast.success(`${antes} O.S. programadas voltaram para Pendente.`);
   };
 
@@ -1166,7 +1288,7 @@ export function BacklogPage() {
   }, [equipeOverrides]);
   const enriched = useMemo(
     () =>
-      enrich(dataFiltrada, now).map((e) => {
+      enrich(dataFiltrada, now, origemPorRow).map((e) => {
         const eqOverride = equipeOverrides[e.om] ?? equipeOverridesNorm.get(chaveOM(e.om));
         const respOverride = responsabilidadeOverrides[e.om];
         let result = e;
@@ -1174,7 +1296,14 @@ export function BacklogPage() {
         if (respOverride) result = { ...result, responsabilidade: respOverride };
         return result;
       }),
-    [dataFiltrada, now, equipeOverrides, equipeOverridesNorm, responsabilidadeOverrides],
+    [
+      dataFiltrada,
+      now,
+      origemPorRow,
+      equipeOverrides,
+      equipeOverridesNorm,
+      responsabilidadeOverrides,
+    ],
   );
 
   // ---------- observações por O.S. ----------
@@ -1261,7 +1390,7 @@ export function BacklogPage() {
 
   // ---------- filtros ----------
   const [fPlantas, setFPlantas] = useState<string[]>([]);
-  const [fResp, setFResp] = useState<string[]>(["Baixada 2"]);
+  const [fResp, setFResp] = useState<string[]>(() => respPadraoBacklog(baixadaSel));
   const [fStatus, setFStatus] = useState<string[]>([]);
   const [fStatusExec, setFStatusExec] = useState<string[]>([]);
   const [fEquipe, setFEquipe] = useState<string[]>([]);
@@ -1274,7 +1403,9 @@ export function BacklogPage() {
   useEffect(() => {
     const params = new URLSearchParams(location.searchStr);
     if (params.get("hubFiltro") !== "corretivas") return;
-    escolherTipo("bucket");
+    // O hub lê somente a linha id=1 (Baixada 2).
+    setBaixadaSelecionada(2);
+    escolherTipoPara(2, "bucket");
     setBacklogTab("backlog");
     setFPlantas([]);
     setFResp(["Baixada 2"]);
@@ -1283,16 +1414,13 @@ export function BacklogPage() {
     setFEquipe([]);
     setFCidade([]);
     setFFaixa([]);
-    setFTipo([
-      "MANUTENÇÃO CORRETIVA EMERGENCIAL",
-      "MANUTENÇÃO CORRETIVA PROGRAMADA",
-    ]);
+    setFTipo(["MANUTENÇÃO CORRETIVA EMERGENCIAL", "MANUTENÇÃO CORRETIVA PROGRAMADA"]);
     setFSearch("");
     setOnlyLate(false);
     setOnlyEmerg(false);
     setFSlaBefore("");
     setShowFilters(true);
-  }, [location.searchStr]);
+  }, [location.searchStr, setBaixadaSelecionada, escolherTipoPara]);
 
   const [fSlaBefore, setFSlaBefore] = useState<string>("");
   const [showFilters, setShowFilters] = useState(false);
@@ -1349,7 +1477,11 @@ export function BacklogPage() {
       if (
         skip !== "status" &&
         fStatus.length &&
-        !fStatus.some((status) => status.toLocaleLowerCase("pt-BR") === (e.r["Status da Atividade"] || "").trim().toLocaleLowerCase("pt-BR"))
+        !fStatus.some(
+          (status) =>
+            status.toLocaleLowerCase("pt-BR") ===
+            (e.r["Status da Atividade"] || "").trim().toLocaleLowerCase("pt-BR"),
+        )
       )
         return false;
       if (skip !== "statusExec" && fStatusExec.length && !fStatusExec.includes(e.statusExec))
@@ -1794,6 +1926,13 @@ export function BacklogPage() {
 
   // ---------- upload ----------
   const handleUpload = async (file: File) => {
+    if (!baixadaSelecionadaEhRegistro(baixadaSel)) {
+      alert(
+        "Importação indisponível na visão 'Baixada' (B1+B2). Escolha Baixada 1 ou Baixada 2 no seletor: cada importação grava somente na linha da baixada escolhida.",
+      );
+      return;
+    }
+    const baixadaImport = baixadaSel;
     try {
       const name = file.name;
       const nameLower = name.toLowerCase();
@@ -1965,7 +2104,8 @@ export function BacklogPage() {
           }
           return out;
         }) as Row[];
-        const pres = preservarStatusExec(norm as Row[], dataBucket, dataPlano);
+        const atual = datasetsRef.current[baixadaImport];
+        const pres = preservarStatusExec(norm as Row[], atual.bucket, atual.plano);
         norm = pres.rows;
         const linhasLidas = norm.length;
         const linhasImportadas = norm.length;
@@ -1977,13 +2117,12 @@ export function BacklogPage() {
         ) {
           return;
         }
-        setDataBucket(norm);
-        setBucketCustom(true);
-        const erroDb = await persistirCompartilhado(norm, dataPlano, "bucket", {
+        atualizarDataset(baixadaImport, { bucket: norm, bucketCustom: true });
+        const erroDb = await persistirCompartilhado(baixadaImport, norm, atual.plano, "bucket", {
           bucket: true,
-          plano: planoCustom,
+          plano: atual.planoCustom,
         });
-        escolherTipo("bucket");
+        escolherTipoPara(baixadaImport, "bucket");
         const agora = new Date();
         setImportMeta({
           tipo: "bucket",
@@ -2161,7 +2300,8 @@ export function BacklogPage() {
         if (semElevatoria) {
           avisos.push(`${semElevatoria} O.S. sem elevatória (coluna ${COL_PLANO_ELEVATORIA})`);
         }
-        const presP = preservarStatusExec(mapped, dataPlano, dataBucket);
+        const atual = datasetsRef.current[baixadaImport];
+        const presP = preservarStatusExec(mapped, atual.plano, atual.bucket);
         mapped.splice(0, mapped.length, ...presP.rows);
         const linhasLidas = rowsRaw.length;
         const linhasImportadas = mapped.length;
@@ -2175,18 +2315,25 @@ export function BacklogPage() {
         ) {
           return;
         }
-        setDataPlano(mapped);
-        setPlanoCustom(true);
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
-        } catch {
-          // ignore
+        atualizarDataset(baixadaImport, { plano: mapped, planoCustom: true });
+        if (baixadaImport === 2) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
+          } catch {
+            // ignore
+          }
         }
-        const erroDb = await persistirCompartilhado(dataBucket, mapped, "planejamento", {
-          bucket: bucketCustom,
-          plano: true,
-        });
-        escolherTipo("planejamento");
+        const erroDb = await persistirCompartilhado(
+          baixadaImport,
+          atual.bucket,
+          mapped,
+          "planejamento",
+          {
+            bucket: atual.bucketCustom,
+            plano: true,
+          },
+        );
+        escolherTipoPara(baixadaImport, "planejamento");
         const agora = new Date();
         setImportMeta({
           tipo: "planejamento",
@@ -2291,12 +2438,13 @@ export function BacklogPage() {
       onlyEmerg,
       fSlaBefore,
     };
-    const raw = localStorage.getItem(VIEW_STORAGE_KEY);
+    const key = chavesStorageBacklog(baixadaChave).views;
+    const raw = localStorage.getItem(key);
     const list: Array<typeof v> = raw ? JSON.parse(raw) : [];
     const idx = list.findIndex((x) => x.name === name);
     if (idx >= 0) list[idx] = v;
     else list.push(v);
-    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(list));
     alert("View salva.");
   };
   const [savedViews, setSavedViews] = useState<
@@ -2317,12 +2465,12 @@ export function BacklogPage() {
   >([]);
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(VIEW_STORAGE_KEY);
+      const raw = localStorage.getItem(chavesStorageBacklog(baixadaChave).views);
       if (raw) setSavedViews(JSON.parse(raw));
     } catch {
       /* ignore */
     }
-  }, [now]);
+  }, [now, baixadaChave]);
   const loadView = (n: string) => {
     const v = savedViews.find((x) => x.name === n);
     if (!v) return;
@@ -2387,7 +2535,7 @@ export function BacklogPage() {
 
   const [routeDialogOpen, setRouteDialogOpen] = useState(false);
   const [rbTipos, setRbTipos] = useState<string[]>([]);
-  const [rbResps, setRbResps] = useState<string[]>(["Baixada 2"]);
+  const [rbResps, setRbResps] = useState<string[]>(() => respPadraoBacklog(baixadaSel));
   const [rbStatus, setRbStatus] = useState<string[]>(["Pendente"]);
   const [rbSomenteProgramaveis, setRbSomenteProgramaveis] = useState<boolean>(false);
   const [rbStart, setRbStart] = useState<string>("");
@@ -2503,6 +2651,20 @@ export function BacklogPage() {
     nome: string;
   };
   const [generatedRoutes, setGeneratedRoutes] = useState<GeneratedRoute[]>([]);
+  // Trocar de baixada realinha os filtros de responsabilidade e descarta rotas
+  // geradas com o recorte anterior (nunca misturar B1 e B2 na mesma rota).
+  const baixadaInicialRef = useRef(true);
+  useEffect(() => {
+    if (baixadaInicialRef.current) {
+      baixadaInicialRef.current = false;
+      return;
+    }
+    const resp = respPadraoBacklog(baixadaSel);
+    setFResp(resp);
+    setRbResps(resp);
+    setGeneratedRoutes([]);
+    setActiveRouteTab(0);
+  }, [baixadaSel]);
 
   function haversineKm(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
     const R = 6371;
@@ -3086,7 +3248,7 @@ export function BacklogPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <SeletorBaixada habilitado={false} variant="header" />
+            <SeletorBaixada variant="header" />
             <NavVoltarHome />
           </div>
         </div>
@@ -3231,24 +3393,20 @@ export function BacklogPage() {
                     <Share2 className="h-4 w-4" /> Link
                   </button>
                 ))}
-              {!emRotaPublica && hasCustomData && (
+              {!emRotaPublica && baixadaSel === 2 && hasCustomData && (
                 <button
                   onClick={async () => {
-                    localStorage.removeItem(STORAGE_KEY);
-                    setDataBucket([]);
-                    setDataPlano([]);
-                    try {
-                      localStorage.removeItem(STORAGE_KEY_BUCKET);
-                    } catch {
-                      // ignore
+                    const chaves = chavesStorageBacklog(2);
+                    for (const key of [STORAGE_KEY, chaves.bucket, chaves.plano, chaves.active]) {
+                      try {
+                        localStorage.removeItem(key);
+                      } catch {
+                        // ignore
+                      }
                     }
-                    try {
-                      localStorage.removeItem(STORAGE_KEY_PLANO);
-                    } catch {
-                      // ignore
-                    }
-                    setBucketCustom(false);
-                    setPlanoCustom(false);
+                    atualizarDataset(2, datasetVazia());
+                    tipoEscolhidoRef.current[2] = false;
+                    setImportTypePorBaixada((prev) => ({ ...prev, 2: "bucket" }));
                   }}
                   className="rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800 px-2 py-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700"
                 >
@@ -4654,7 +4812,11 @@ export function BacklogPage() {
                         <select
                           value={e.statusExec}
                           onChange={(ev) =>
-                            alterarStatusExecucao(e.om, ev.target.value as StatusExecucao)
+                            alterarStatusExecucao(
+                              e.om,
+                              ev.target.value as StatusExecucao,
+                              e.origemBaixada,
+                            )
                           }
                           title="Status de execução da O.S. — vale para toda a equipe"
                           className={`min-h-7 cursor-pointer rounded border px-1.5 py-0.5 text-[11px] font-medium shadow-sm ${statusExecucaoCor(e.statusExec)}`}
@@ -4918,7 +5080,11 @@ export function BacklogPage() {
                           <select
                             value={e.statusExec}
                             onChange={(ev) =>
-                              alterarStatusExecucao(e.om, ev.target.value as StatusExecucao)
+                              alterarStatusExecucao(
+                                e.om,
+                                ev.target.value as StatusExecucao,
+                                e.origemBaixada,
+                              )
                             }
                             title="Status de execução da O.S. — vale para toda a equipe"
                             className={`min-h-7 cursor-pointer rounded border px-1.5 py-0.5 text-[11px] font-medium shadow-sm ${statusExecucaoCor(e.statusExec)}`}

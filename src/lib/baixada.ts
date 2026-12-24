@@ -33,7 +33,7 @@ export function superintendenciaParaSelecaoBaixada(value: unknown): SelecaoBaixa
 }
 
 /** Rotas onde o seletor de baixada está habilitado (filtro ativo). */
-export const ROTAS_BAIXADA_HABILITADA = ["/produtividade"] as const;
+export const ROTAS_BAIXADA_HABILITADA = ["/produtividade", "/backlog"] as const;
 
 export type OpcaoBaixada = { value: SelecaoBaixada; label: string; shortLabel: string };
 
