@@ -93,6 +93,7 @@ import { NavVoltarHome } from "@/components/nav-voltar-home";
 import { DashboardComparacao, type DashboardActions } from "@/components/produtividade-dashboard";
 import { invalidarCacheProdutividade } from "@/lib/produtividade-cache";
 import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
+import { construirOperacoesEdicaoDia, chaveNotasColetor } from "@/lib/produtividade-edicao-equipes";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
 import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useBaixada } from "@/lib/baixada-context";
@@ -174,6 +175,12 @@ type FieldEquipe = {
   dia_id: number;
   nome_equipe: string;
   tecnicos: number[];
+};
+
+type MudancaColetorPendente = {
+  equipeOrigemId: number;
+  recursoId: number;
+  equipeDestinoId: number | null;
 };
 
 type FieldAtividade = {
@@ -711,10 +718,12 @@ function VinculosOSCard({
   atividades,
   recursosMap,
   onAlterar,
+  editable,
 }: {
   atividades: FieldAtividade[];
   recursosMap: Map<number, string>;
   onAlterar: (om: number, deTec: number | null, paraTec: number | null) => Promise<void>;
+  editable: boolean;
 }) {
   const [aberto, setAberto] = useState(false);
   const [salvando, setSalvando] = useState<string | null>(null);
@@ -776,19 +785,21 @@ function VinculosOSCard({
               {linhas.length} O.S./técnico(s) · {semVinculo} sem vínculo
             </span>
           </CardTitle>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 text-[11px]"
-            onClick={() => setAberto((v) => !v)}
-          >
-            <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />
-            {aberto ? "Ocultar" : "Transferir / Desvincular"}
-            <ChevronDown className={`ml-1 h-3.5 w-3.5 ${aberto ? "rotate-180" : ""}`} />
-          </Button>
+          {editable && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-[11px]"
+              onClick={() => setAberto((v) => !v)}
+            >
+              <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />
+              {aberto ? "Ocultar" : "Transferir / Desvincular"}
+              <ChevronDown className={`ml-1 h-3.5 w-3.5 ${aberto ? "rotate-180" : ""}`} />
+            </Button>
+          )}
         </div>
       </CardHeader>
-      {aberto && (
+      {editable && aberto && (
         <CardContent>
           {linhas.length === 0 ? (
             <p className="text-xs text-slate-400">
@@ -1091,6 +1102,7 @@ function EquipeSection({
   equipeIdx,
   justificativas,
   onSalvar,
+  editable,
   recursosMap,
   metaOS,
   filtroTipoAtivo,
@@ -1102,6 +1114,7 @@ function EquipeSection({
   equipeIdx: number;
   justificativas: FieldJustificativa[];
   onSalvar: (equipeId: number, tipo: string, idAtividade: number | null, texto: string) => void;
+  editable: boolean;
   recursosMap: Map<number, string>;
   metaOS: number;
   filtroTipoAtivo: string | null;
@@ -1449,6 +1462,7 @@ function EquipeSection({
                     {a.ordem_manutencao}
                   </span>
                   <Input
+                    disabled={!editable}
                     defaultValue={getJustText("suspensa", a.id)}
                     onBlur={(e) => onSalvar(equipe.id, "suspensa", a.id, e.target.value)}
                     placeholder="Justificativa..."
@@ -1467,6 +1481,7 @@ function EquipeSection({
                     {a.ordem_manutencao}
                   </span>
                   <Input
+                    disabled={!editable}
                     defaultValue={getJustText("cancelada", a.id)}
                     onBlur={(e) => onSalvar(equipe.id, "cancelada", a.id, e.target.value)}
                     placeholder="Justificativa..."
@@ -1479,6 +1494,7 @@ function EquipeSection({
           <div className="space-y-1">
             <div className="text-xs font-semibold text-slate-600">Observação Geral</div>
             <Textarea
+              disabled={!editable}
               defaultValue={getJustText("observacao", null)}
               onBlur={(e) => onSalvar(equipe.id, "observacao", null, e.target.value)}
               placeholder="Observação sobre a equipe no dia..."
@@ -2370,14 +2386,15 @@ function DayDetail({
   recursosMap,
   onExcluir,
   onSaved,
+  podeEditar,
 }: {
   dia: FieldDia;
   onBack: () => void;
   recursosMap: Map<number, string>;
   onExcluir: () => void;
   onSaved: (vinculoRevisado: boolean) => void;
+  podeEditar: boolean;
 }) {
-  const { user, profile } = useAuth();
   const [atividades, setAtividades] = useState<FieldAtividade[]>([]);
   const [equipes, setEquipes] = useState<FieldEquipe[]>([]);
   const [justificativas, setJustificativas] = useState<FieldJustificativa[]>([]);
@@ -2390,40 +2407,30 @@ function DayDetail({
   const [filtroTipoAtivo, setFiltroTipoAtivo] = useState<string | null>(null);
   const [capMap, setCapMap] = useState<Map<number, number>>(new Map());
   const [vinculoRevisado, setVinculoRevisado] = useState(!!dia.vinculo_revisado);
-  const [podeEditarEquipes, setPodeEditarEquipes] = useState(false);
   const [editandoEquipes, setEditandoEquipes] = useState(false);
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+  const [equipesEdicao, setEquipesEdicao] = useState<FieldEquipe[]>([]);
+  const [proximoIdTemporario, setProximoIdTemporario] = useState(-1);
+  const [buscaColetor, setBuscaColetor] = useState("");
+  const [recursoParaAdicionar, setRecursoParaAdicionar] = useState("");
+  const [equipeParaAdicionar, setEquipeParaAdicionar] = useState("");
+  const [mudancaColetorPendente, setMudancaColetorPendente] =
+    useState<MudancaColetorPendente | null>(null);
+  const [modoNotasPendente, setModoNotasPendente] = useState<"manter" | "acompanhar">("manter");
+  const [destinoNotasPendente, setDestinoNotasPendente] = useState("");
   const [ordensSelecionadas, setOrdensSelecionadas] = useState<number[]>([]);
   const [equipeDestino, setEquipeDestino] = useState("");
   const [equipeRascunhoPorOm, setEquipeRascunhoPorOm] = useState<Record<number, number | null>>({});
+  const [notasAcompanham, setNotasAcompanham] = useState<Record<string, boolean>>({});
+  const [destinoNotasPorColetor, setDestinoNotasPorColetor] = useState<
+    Record<string, number | null>
+  >({});
   const [marcarRevisado, setMarcarRevisado] = useState(false);
   const [ambiguidadesPendentes, setAmbiguidadesPendentes] = useState(0);
   const [erroAmbiguidades, setErroAmbiguidades] = useState<string | null>(null);
   const [confirmarAmbiguidades, setConfirmarAmbiguidades] = useState(false);
+  const [refreshDia, setRefreshDia] = useState(0);
   const aliases = useEquipeAliases();
-
-  useEffect(() => {
-    let ativo = true;
-    if (!profile?.cargo_id) {
-      setPodeEditarEquipes(false);
-      return () => {
-        ativo = false;
-      };
-    }
-    getPermissoesCargo(profile.cargo_id, user?.id)
-      .then((permissoes) => {
-        if (ativo) {
-          setPodeEditarEquipes(temPermissao(permissoes, "produtividade", "editar"));
-        }
-      })
-      .catch((error: unknown) => {
-        console.error("Falha ao carregar permissão para editar equipes:", error);
-        if (ativo) setPodeEditarEquipes(false);
-      });
-    return () => {
-      ativo = false;
-    };
-  }, [profile?.cargo_id, user?.id]);
 
   useEffect(() => {
     const load = async () => {
@@ -2486,7 +2493,7 @@ function DayDetail({
       setLoading(false);
     };
     load();
-  }, [dia.id]);
+  }, [dia.id, refreshDia]);
 
   const ordensParaMover = useMemo(() => {
     const grupos = new Map<number, FieldAtividade[]>();
@@ -2498,6 +2505,158 @@ function DayDetail({
     }
     return [...grupos.entries()].sort(([a], [b]) => a - b);
   }, [atividades]);
+
+  const atividadesPorOm = useMemo(() => {
+    const grupos = new Map<number, number[]>();
+    for (const atividade of atividades) {
+      if (!atividade.ordem_manutencao || atividade.ordem_manutencao <= 0) continue;
+      const ids = grupos.get(atividade.ordem_manutencao) || [];
+      ids.push(atividade.id);
+      grupos.set(atividade.ordem_manutencao, ids);
+    }
+    return grupos;
+  }, [atividades]);
+
+  const previewEdicao = useMemo(
+    () =>
+      construirOperacoesEdicaoDia(
+        equipes,
+        equipesEdicao,
+        equipeRascunhoPorOm,
+        atividadesPorOm,
+        notasAcompanham,
+        marcarRevisado && !vinculoRevisado,
+        destinoNotasPorColetor,
+      ),
+    [
+      equipes,
+      equipesEdicao,
+      equipeRascunhoPorOm,
+      atividadesPorOm,
+      notasAcompanham,
+      marcarRevisado,
+      vinculoRevisado,
+      destinoNotasPorColetor,
+    ],
+  );
+
+  const recursosDisponiveis = useMemo(() => {
+    const termo = buscaColetor.trim().toLocaleLowerCase("pt-BR");
+    const jaAlocados = new Set(equipesEdicao.flatMap((equipe) => equipe.tecnicos));
+    return [...recursosMap.entries()]
+      .filter(
+        ([id, nome]) =>
+          !jaAlocados.has(id) &&
+          (!termo || String(id).includes(termo) || nome.toLocaleLowerCase("pt-BR").includes(termo)),
+      )
+      .sort((a, b) => a[1].localeCompare(b[1], "pt-BR"));
+  }, [buscaColetor, equipesEdicao, recursosMap]);
+
+  const osJaNaEquipe = (om: number, destino: number | null) => {
+    const linhas = atividades.filter((atividade) => atividade.ordem_manutencao === om);
+    if (linhas.length === 0) return true;
+    return linhas.every((atividade) => {
+      if (vinculoRevisado || marcarRevisado) return atividade.equipe_id === destino;
+      const equipeAssociada = equipes.filter((equipe) =>
+        atividadePertenceEquipe(atividade, { ...dia, vinculo_revisado: false }, equipe),
+      );
+      return destino === null
+        ? equipeAssociada.length === 0
+        : equipeAssociada.length === 1 && equipeAssociada[0].id === destino;
+    });
+  };
+
+  const equipeTemOS = (equipe: FieldEquipe) =>
+    atividades.some((atividade) => {
+      if (!atividade.ordem_manutencao || atividade.ordem_manutencao <= 0) return false;
+      const destinoPlanejado = equipeRascunhoPorOm[atividade.ordem_manutencao];
+      if (destinoPlanejado !== undefined) return destinoPlanejado === equipe.id;
+      if (atividade.equipe_id === equipe.id) return true;
+      if (vinculoRevisado || marcarRevisado) {
+        return atividade.equipe_id === equipe.id;
+      }
+      return atividadePertenceEquipe(atividade, { ...dia, vinculo_revisado: false }, equipe);
+    });
+
+  const iniciarEdicaoEquipes = () => {
+    setEquipesEdicao(equipes.map((equipe) => ({ ...equipe, tecnicos: [...equipe.tecnicos] })));
+    setProximoIdTemporario(-1);
+    setEquipeRascunhoPorOm({});
+    setNotasAcompanham({});
+    setDestinoNotasPorColetor({});
+    setMarcarRevisado(false);
+    setConfirmarAmbiguidades(false);
+    setEditandoEquipes(true);
+  };
+
+  const cancelarEdicaoEquipes = () => {
+    setEditandoEquipes(false);
+    setEquipesEdicao([]);
+    setEquipeRascunhoPorOm({});
+    setNotasAcompanham({});
+    setDestinoNotasPorColetor({});
+    setOrdensSelecionadas([]);
+    setMarcarRevisado(false);
+    setConfirmarAmbiguidades(false);
+    setMudancaColetorPendente(null);
+    setBuscaColetor("");
+    setRecursoParaAdicionar("");
+    setEquipeParaAdicionar("");
+    setEquipeDestino("");
+  };
+
+  const abrirMudancaColetor = (
+    equipeOrigemId: number,
+    recursoId: number,
+    equipeDestinoId: number | null,
+  ) => {
+    setModoNotasPendente("manter");
+    setDestinoNotasPendente("");
+    setMudancaColetorPendente({ equipeOrigemId, recursoId, equipeDestinoId });
+  };
+
+  const aplicarMudancaColetor = () => {
+    if (!mudancaColetorPendente) return;
+    const { equipeOrigemId, recursoId, equipeDestinoId } = mudancaColetorPendente;
+    const destinoId =
+      equipeDestinoId ??
+      (modoNotasPendente === "acompanhar" && destinoNotasPendente !== ""
+        ? Number(destinoNotasPendente)
+        : null);
+    if (modoNotasPendente === "acompanhar" && destinoId === null) {
+      toast.error("Selecione a equipe para onde as notas devem acompanhar o coletor.");
+      return;
+    }
+    if (destinoId === equipeOrigemId) {
+      toast.error("Escolha uma equipe diferente da origem.");
+      return;
+    }
+
+    setEquipesEdicao((anteriores) =>
+      anteriores.map((equipe) => {
+        if (equipe.id === equipeOrigemId) {
+          return {
+            ...equipe,
+            tecnicos: equipe.tecnicos.filter((id) => id !== recursoId),
+          };
+        }
+        if (destinoId !== null && equipe.id === destinoId && !equipe.tecnicos.includes(recursoId)) {
+          return { ...equipe, tecnicos: [...equipe.tecnicos, recursoId].sort((a, b) => a - b) };
+        }
+        return equipe;
+      }),
+    );
+    setNotasAcompanham((anteriores) => ({
+      ...anteriores,
+      [chaveNotasColetor(equipeOrigemId, recursoId)]: modoNotasPendente === "acompanhar",
+    }));
+    setDestinoNotasPorColetor((anteriores) => ({
+      ...anteriores,
+      [chaveNotasColetor(equipeOrigemId, recursoId)]:
+        modoNotasPendente === "acompanhar" ? destinoId : null,
+    }));
+    setMudancaColetorPendente(null);
+  };
 
   const plantaMap = useMemo(() => {
     const m = new Map<string, PlantaCoord>();
@@ -2548,6 +2707,7 @@ function DayDetail({
     idAtividade: number | null,
     texto: string,
   ) => {
+    if (!podeEditar) return;
     const existing = justificativas.find(
       (j) => j.equipe_id === equipeId && j.tipo === tipo && j.id_atividade === idAtividade,
     );
@@ -2574,6 +2734,7 @@ function DayDetail({
   const nomeTecnico = (id: number) => recursosMap.get(id) || `Técnico ${id}`;
 
   const alterarVinculo = async (om: number, deTec: number | null, paraTec: number | null) => {
+    if (!podeEditar) return;
     try {
       const base = supabase
         .from("field_atividades")
@@ -2613,20 +2774,12 @@ function DayDetail({
   };
 
   const executarEdicaoEquipes = async () => {
-    const movimentos = new Map<number | null, number[]>();
-    for (const [om, destino] of Object.entries(equipeRascunhoPorOm)) {
-      const equipeId = destino === null ? null : Number(destino);
-      const ids = atividades
-        .filter((atividade) => atividade.ordem_manutencao === Number(om))
-        .map((atividade) => atividade.id);
-      if (ids.length > 0) movimentos.set(equipeId, [...(movimentos.get(equipeId) || []), ...ids]);
+    if (previewEdicao.alteracoes === 0) {
+      cancelarEdicaoEquipes();
+      return;
     }
-    const moverOs = [...movimentos].map(([para_equipe_id, atividade_ids]) => ({
-      para_equipe_id,
-      atividade_ids,
-    }));
-    if (moverOs.length === 0 && !(marcarRevisado && !vinculoRevisado)) {
-      setEditandoEquipes(false);
+    if (equipesEdicao.some((equipe) => !equipe.nome_equipe.trim())) {
+      toast.error("Todas as equipes precisam ter um nome.");
       return;
     }
     if (marcarRevisado && ambiguidadesPendentes !== 0 && !confirmarAmbiguidades) {
@@ -2646,39 +2799,22 @@ function DayDetail({
         p_dia_id: dia.id,
         p_lote_id: crypto.randomUUID(),
         p_operacoes: {
-          mover_os: moverOs,
-          marcar_revisado: marcarRevisado,
+          ...previewEdicao.operacoes,
           confirmar_pendencias:
-            marcarRevisado && ambiguidadesPendentes !== 0 && confirmarAmbiguidades,
+            marcarRevisado && ambiguidadesPendentes > 0 && confirmarAmbiguidades,
         },
       });
       if (error) throw new Error(error.message);
 
       const vinculoAtualizado = vinculoRevisado || marcarRevisado;
-      const destinoPorAtividade = new Map<number, number | null>();
-      for (const movimento of moverOs) {
-        for (const id of movimento.atividade_ids) {
-          destinoPorAtividade.set(id, movimento.para_equipe_id);
-        }
-      }
-      setAtividades((anteriores) =>
-        anteriores.map((atividade) =>
-          destinoPorAtividade.has(atividade.id)
-            ? { ...atividade, equipe_id: destinoPorAtividade.get(atividade.id) ?? null }
-            : atividade,
-        ),
-      );
       setVinculoRevisado(vinculoAtualizado);
+      setRefreshDia((n) => n + 1);
       onSaved(vinculoAtualizado);
-      setEditandoEquipes(false);
-      setEquipeRascunhoPorOm({});
-      setOrdensSelecionadas([]);
-      setMarcarRevisado(false);
-      setConfirmarAmbiguidades(false);
+      cancelarEdicaoEquipes();
       toast.success(
-        marcarRevisado && !vinculoRevisado
-          ? "Vínculos revisados e alterações salvas."
-          : "Alterações das equipes salvas.",
+        `${previewEdicao.alteracoes} ${
+          previewEdicao.alteracoes === 1 ? "alteração salva" : "alterações salvas"
+        }${marcarRevisado && !vinculoRevisado ? " e vínculos revisados" : ""}.`,
       );
     } catch (error) {
       console.error("Erro ao aplicar edição do dia:", error);
@@ -2719,40 +2855,32 @@ function DayDetail({
             </p>
           )}
         </div>
-        {podeEditarEquipes && (
+        {podeEditar && (
           <Button
             variant={editandoEquipes ? "outline" : "default"}
             size="sm"
             disabled={salvandoEdicao}
-            onClick={() => {
-              if (editandoEquipes) {
-                setEditandoEquipes(false);
-                setEquipeRascunhoPorOm({});
-                setOrdensSelecionadas([]);
-                setMarcarRevisado(false);
-                setConfirmarAmbiguidades(false);
-              } else {
-                setEditandoEquipes(true);
-              }
-            }}
+            onClick={editandoEquipes ? cancelarEdicaoEquipes : iniciarEdicaoEquipes}
           >
             {editandoEquipes ? "Cancelar edição" : "Editar equipes"}
           </Button>
         )}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
-          onClick={onExcluir}
-        >
-          <Trash2 className="h-4 w-4 mr-1" /> Excluir dia
-        </Button>
+        {podeEditar && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+            onClick={onExcluir}
+          >
+            <Trash2 className="h-4 w-4 mr-1" /> Excluir dia
+          </Button>
+        )}
       </div>
 
       {editandoEquipes && (
         <Card className="border-blue-200 shadow-sm dark:border-blue-900">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Editar vínculos das O.S.</CardTitle>
+            <CardTitle className="text-sm">Editar equipes, coletores e vínculos das O.S.</CardTitle>
             {!vinculoRevisado && (
               <p className="text-xs text-amber-700">
                 As mudanças ficam salvas, mas não alteram os totais até você revisar os vínculos.
@@ -2760,6 +2888,174 @@ function DayDetail({
             )}
           </CardHeader>
           <CardContent className="space-y-3">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">Equipes e coletores</h3>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const id = proximoIdTemporario;
+                    setProximoIdTemporario((valor) => valor - 1);
+                    setEquipesEdicao((anteriores) => [
+                      ...anteriores,
+                      { id, dia_id: dia.id, nome_equipe: "", tecnicos: [] },
+                    ]);
+                  }}
+                >
+                  Criar equipe
+                </Button>
+              </div>
+              <div className="space-y-2">
+                {equipesEdicao.map((equipe) => {
+                  const temOS = equipeTemOS(equipe);
+                  return (
+                    <div key={equipe.id} className="space-y-2 rounded-md border p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          aria-label="Nome da equipe"
+                          className="h-9 min-w-48 flex-1"
+                          placeholder="Nome da equipe"
+                          value={equipe.nome_equipe}
+                          onChange={(event) =>
+                            setEquipesEdicao((anteriores) =>
+                              anteriores.map((item) =>
+                                item.id === equipe.id
+                                  ? { ...item, nome_equipe: event.target.value }
+                                  : item,
+                              ),
+                            )
+                          }
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={temOS}
+                          title={temOS ? "Mova as O.S. antes de excluir esta equipe." : undefined}
+                          onClick={() =>
+                            setEquipesEdicao((anteriores) =>
+                              anteriores.filter((item) => item.id !== equipe.id),
+                            )
+                          }
+                        >
+                          Excluir equipe
+                        </Button>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {equipe.tecnicos.length === 0 ? (
+                          <span className="text-xs text-slate-500">Nenhum coletor.</span>
+                        ) : (
+                          equipe.tecnicos.map((recursoId) => (
+                            <div
+                              key={recursoId}
+                              className="flex flex-wrap items-center gap-1 rounded-full bg-slate-100 py-1 pl-3 pr-1 text-xs dark:bg-slate-800"
+                            >
+                              <span>
+                                {recursosMap.get(recursoId) || `Coletor ${recursoId}`} ({recursoId})
+                              </span>
+                              <select
+                                aria-label={`Equipe de destino de ${recursosMap.get(recursoId) || recursoId}`}
+                                className="h-7 rounded border bg-white px-1 dark:bg-slate-900"
+                                value=""
+                                onChange={(event) => {
+                                  if (event.target.value === "remover") {
+                                    abrirMudancaColetor(equipe.id, recursoId, null);
+                                  } else if (event.target.value !== "") {
+                                    abrirMudancaColetor(
+                                      equipe.id,
+                                      recursoId,
+                                      Number(event.target.value),
+                                    );
+                                  }
+                                }}
+                              >
+                                <option value="">Ações...</option>
+                                {equipesEdicao
+                                  .filter((destino) => destino.id !== equipe.id)
+                                  .map((destino) => (
+                                    <option key={destino.id} value={String(destino.id)}>
+                                      Mover para {destino.nome_equipe || "equipe sem nome"}
+                                    </option>
+                                  ))}
+                                <option value="remover">Remover da equipe</option>
+                              </select>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {equipesEdicao.length === 0 && (
+                  <p className="rounded border border-dashed p-3 text-xs text-slate-500">
+                    Nenhuma equipe. Crie uma equipe para vincular coletores ou O.S.
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-2 rounded-md border border-dashed p-3 sm:grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_auto]">
+                <Input
+                  aria-label="Buscar coletor por nome ou ID"
+                  placeholder="Buscar coletor por nome ou ID"
+                  value={buscaColetor}
+                  onChange={(event) => setBuscaColetor(event.target.value)}
+                />
+                <select
+                  aria-label="Coletor disponível"
+                  className="h-10 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+                  value={recursoParaAdicionar}
+                  onChange={(event) => setRecursoParaAdicionar(event.target.value)}
+                >
+                  <option value="">Selecione um coletor...</option>
+                  {recursosDisponiveis.map(([id, nome]) => (
+                    <option key={id} value={String(id)}>
+                      {nome} ({id})
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Equipe para adicionar coletor"
+                    className="h-10 min-w-32 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+                    value={equipeParaAdicionar}
+                    onChange={(event) => setEquipeParaAdicionar(event.target.value)}
+                  >
+                    <option value="">Equipe...</option>
+                    {equipesEdicao.map((equipe) => (
+                      <option key={equipe.id} value={String(equipe.id)}>
+                        {equipe.nome_equipe || "Equipe sem nome"}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!recursoParaAdicionar || !equipeParaAdicionar}
+                    onClick={() => {
+                      const recursoId = Number(recursoParaAdicionar);
+                      const equipeId = Number(equipeParaAdicionar);
+                      setEquipesEdicao((anteriores) =>
+                        anteriores.map((equipe) =>
+                          equipe.id === equipeId && !equipe.tecnicos.includes(recursoId)
+                            ? {
+                                ...equipe,
+                                tecnicos: [...equipe.tecnicos, recursoId].sort((a, b) => a - b),
+                              }
+                            : equipe,
+                        ),
+                      );
+                      setRecursoParaAdicionar("");
+                      setBuscaColetor("");
+                    }}
+                  >
+                    Adicionar
+                  </Button>
+                </div>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <select
                 className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
@@ -2767,9 +3063,9 @@ function DayDetail({
                 onChange={(event) => setEquipeDestino(event.target.value)}
               >
                 <option value="">Mover selecionadas para...</option>
-                {equipes.map((equipe) => (
+                {equipesEdicao.map((equipe) => (
                   <option key={equipe.id} value={String(equipe.id)}>
-                    {equipe.nome_equipe}
+                    {equipe.nome_equipe || "Equipe sem nome"}
                   </option>
                 ))}
                 <option value="sem-equipe">Sem equipe</option>
@@ -2782,7 +3078,10 @@ function DayDetail({
                   const destino = equipeDestino === "sem-equipe" ? null : Number(equipeDestino);
                   setEquipeRascunhoPorOm((anterior) => {
                     const proximo = { ...anterior };
-                    for (const om of ordensSelecionadas) proximo[om] = destino;
+                    for (const om of ordensSelecionadas) {
+                      if (osJaNaEquipe(om, destino)) delete proximo[om];
+                      else proximo[om] = destino;
+                    }
                     return proximo;
                   });
                   setOrdensSelecionadas([]);
@@ -2813,7 +3112,7 @@ function DayDetail({
                 const pendente = equipeRascunhoPorOm[om];
                 const equipeNome =
                   pendente !== undefined
-                    ? (equipes.find((equipe) => equipe.id === pendente)?.nome_equipe ??
+                    ? (equipesEdicao.find((equipe) => equipe.id === pendente)?.nome_equipe ??
                       "Sem equipe")
                     : [...equipeIds]
                         .map(
@@ -2885,20 +3184,17 @@ function DayDetail({
               </div>
             )}
             <div className="flex justify-end gap-2 border-t pt-3">
-              <Button
-                variant="outline"
-                disabled={salvandoEdicao}
-                onClick={() => {
-                  setEditandoEquipes(false);
-                  setEquipeRascunhoPorOm({});
-                  setOrdensSelecionadas([]);
-                  setMarcarRevisado(false);
-                  setConfirmarAmbiguidades(false);
-                }}
-              >
+              <span className="mr-auto self-center text-xs font-medium text-slate-600">
+                {previewEdicao.alteracoes}{" "}
+                {previewEdicao.alteracoes === 1 ? "alteração" : "alterações"}
+              </span>
+              <Button variant="outline" disabled={salvandoEdicao} onClick={cancelarEdicaoEquipes}>
                 Cancelar
               </Button>
-              <Button disabled={salvandoEdicao} onClick={() => void executarEdicaoEquipes()}>
+              <Button
+                disabled={salvandoEdicao || previewEdicao.alteracoes === 0}
+                onClick={() => void executarEdicaoEquipes()}
+              >
                 {salvandoEdicao && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
                 Salvar
               </Button>
@@ -2906,6 +3202,67 @@ function DayDetail({
           </CardContent>
         </Card>
       )}
+
+      <Dialog
+        open={mudancaColetorPendente !== null}
+        onOpenChange={(open) => {
+          if (!open) setMudancaColetorPendente(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>O que fazer com as notas existentes?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Ao trocar ou remover um coletor, escolha se as notas atuais ficam na equipe de origem ou
+            acompanham o coletor.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={modoNotasPendente === "manter" ? "default" : "outline"}
+              onClick={() => setModoNotasPendente("manter")}
+            >
+              Manter na origem (padrão)
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={modoNotasPendente === "acompanhar" ? "default" : "outline"}
+              onClick={() => setModoNotasPendente("acompanhar")}
+            >
+              Acompanhar coletor
+            </Button>
+          </div>
+          {mudancaColetorPendente?.equipeDestinoId === null &&
+            modoNotasPendente === "acompanhar" && (
+              <select
+                aria-label="Equipe destino das notas"
+                className="h-10 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+                value={destinoNotasPendente}
+                onChange={(event) => setDestinoNotasPendente(event.target.value)}
+              >
+                <option value="">Selecione a equipe de destino...</option>
+                {equipesEdicao
+                  .filter((equipe) => equipe.id !== mudancaColetorPendente?.equipeOrigemId)
+                  .map((equipe) => (
+                    <option key={equipe.id} value={String(equipe.id)}>
+                      {equipe.nome_equipe || "Equipe sem nome"}
+                    </option>
+                  ))}
+              </select>
+            )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setMudancaColetorPendente(null)}>
+              Cancelar
+            </Button>
+            <Button type="button" onClick={aplicarMudancaColetor}>
+              Aplicar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Summary Cards */}
       <SummaryCards
@@ -2927,6 +3284,7 @@ function DayDetail({
         atividades={atividades}
         recursosMap={recursosMap}
         onAlterar={alterarVinculo}
+        editable={podeEditar}
       />
 
       {/* Map */}
@@ -3039,6 +3397,7 @@ function DayDetail({
                 type="number"
                 min={0}
                 value={metaOS}
+                disabled={!podeEditar}
                 onChange={(e) => setMetaOS(Math.max(0, parseInt(e.target.value, 10) || 0))}
                 className="h-6 w-14 text-[10px] text-center"
               />
@@ -3089,6 +3448,7 @@ function DayDetail({
                       equipeIdx={indice}
                       justificativas={justificativas}
                       onSalvar={handleSalvarJust}
+                      editable={podeEditar}
                       recursosMap={recursosMap}
                       metaOS={metaOS}
                       filtroTipoAtivo={filtroTipoAtivo}
@@ -3129,6 +3489,7 @@ function ProdutividadePage() {
   const [buscaRecursos, setBuscaRecursos] = useState("");
   const [linkToken, setLinkToken] = useState<string | null>(null);
   const [podeGerenciarLink, setPodeGerenciarLink] = useState(false);
+  const [podeEditarProdutividade, setPodeEditarProdutividade] = useState(false);
   const [confirmarExcluirLink, setConfirmarExcluirLink] = useState(false);
   const gerenciarWasOpen = useRef(false);
 
@@ -3157,13 +3518,23 @@ function ProdutividadePage() {
   useEffect(() => {
     if (!profile?.cargo_id) {
       setPodeGerenciarLink(false);
+      setPodeEditarProdutividade(false);
       return;
     }
     let ativo = true;
     (async () => {
       const perms = await getPermissoesCargo(profile.cargo_id, user?.id);
-      if (ativo) setPodeGerenciarLink(podeGerenciarLinkProdutividade(perms));
-    })();
+      if (ativo) {
+        setPodeGerenciarLink(podeGerenciarLinkProdutividade(perms));
+        setPodeEditarProdutividade(temPermissao(perms, "produtividade", "editar"));
+      }
+    })().catch((error: unknown) => {
+      console.error("Falha ao carregar permissões da Produtividade:", error);
+      if (ativo) {
+        setPodeGerenciarLink(false);
+        setPodeEditarProdutividade(false);
+      }
+    });
     return () => {
       ativo = false;
     };
@@ -3298,6 +3669,7 @@ function ProdutividadePage() {
   };
 
   const handleSalvarData = async () => {
+    if (!podeEditarProdutividade) return;
     if (!editingDia || !novaData) return;
     if (novaData === editingDia.data) {
       setEditingDia(null);
@@ -3347,6 +3719,7 @@ function ProdutividadePage() {
   };
 
   const handleExcluirDia = async () => {
+    if (!podeEditarProdutividade) return;
     if (!deletingDia) return;
     try {
       const { error } = await supabase.from("field_dias").delete().eq("id", deletingDia.id);
@@ -3362,6 +3735,7 @@ function ProdutividadePage() {
   };
 
   const handleExcluirRecurso = async () => {
+    if (!podeEditarProdutividade) return;
     if (!deletingRecurso) return;
     const id = String(deletingRecurso.id_recurso);
     try {
@@ -3394,6 +3768,7 @@ function ProdutividadePage() {
   };
 
   const handleSalvarRecursos = async () => {
+    if (!podeEditarProdutividade) return;
     const recursosPorId = new Map(recursos.map((r) => [r.id_recurso, r]));
     const alteracoes = recursos.filter((r) => {
       const nome = recursosToSave[String(r.id_recurso)];
@@ -3468,11 +3843,15 @@ function ProdutividadePage() {
               invalidarCacheProdutividade();
               void loadDias();
             }}
+            podeEditar={podeEditarProdutividade}
           />
         </div>
 
         {/* Confirmar exclusão (na view do dia) */}
-        <AlertDialog open={!!deletingDia} onOpenChange={(v) => !v && setDeletingDia(null)}>
+        <AlertDialog
+          open={podeEditarProdutividade && !!deletingDia}
+          onOpenChange={(v) => !v && setDeletingDia(null)}
+        >
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Excluir dia?</AlertDialogTitle>
@@ -3584,26 +3963,30 @@ function ProdutividadePage() {
           </TabsList>
           {tab === "dias" ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => setGerenciarOpen(true)}
-                className="border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200"
-              >
-                <Users className="mr-1 h-4 w-4" /> Gerenciar IDs
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => setConfigOpen(true)}
-                className="border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200"
-              >
-                <Settings className="mr-1 h-4 w-4" /> Configurações
-              </Button>
-              <Button
-                onClick={() => setUploadOpen(true)}
-                className="bg-[#0b3a73] hover:bg-[#002d74]"
-              >
-                <Upload className="mr-1 h-4 w-4" /> Adicionar Dia
-              </Button>
+              {podeEditarProdutividade && (
+                <>
+                  <Button
+                    variant="outline"
+                    onClick={() => setGerenciarOpen(true)}
+                    className="border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200"
+                  >
+                    <Users className="mr-1 h-4 w-4" /> Gerenciar IDs
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setConfigOpen(true)}
+                    className="border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200"
+                  >
+                    <Settings className="mr-1 h-4 w-4" /> Configurações
+                  </Button>
+                  <Button
+                    onClick={() => setUploadOpen(true)}
+                    className="bg-[#0b3a73] hover:bg-[#002d74]"
+                  >
+                    <Upload className="mr-1 h-4 w-4" /> Adicionar Dia
+                  </Button>
+                </>
+              )}
             </div>
           ) : (
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
@@ -3657,12 +4040,14 @@ function ProdutividadePage() {
                       ? "Nenhum dia importado para as baixadas."
                       : "Nenhum dia importado ainda."}
                 </p>
-                <Button
-                  onClick={() => setUploadOpen(true)}
-                  className="mt-4 bg-[#0b3a73] hover:bg-[#002d74]"
-                >
-                  <Upload className="mr-1 h-4 w-4" /> Importar primeiro dia
-                </Button>
+                {podeEditarProdutividade && (
+                  <Button
+                    onClick={() => setUploadOpen(true)}
+                    className="mt-4 bg-[#0b3a73] hover:bg-[#002d74]"
+                  >
+                    <Upload className="mr-1 h-4 w-4" /> Importar primeiro dia
+                  </Button>
+                )}
               </CardContent>
             </Card>
           ) : (
@@ -3704,30 +4089,34 @@ function ProdutividadePage() {
                           </div>
                         </div>
                         <div className="flex items-center gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 p-0 text-slate-500 hover:text-[#0b3a73]"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openEditDia(d);
-                            }}
-                            title="Editar data"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 p-0 text-slate-400 hover:text-red-600"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeletingDia(d);
-                            }}
-                            title="Excluir dia"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                          {podeEditarProdutividade && (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 w-7 p-0 text-slate-500 hover:text-[#0b3a73]"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditDia(d);
+                                }}
+                                title="Editar data"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 w-7 p-0 text-slate-400 hover:text-red-600"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeletingDia(d);
+                                }}
+                                title="Excluir dia"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </>
+                          )}
                           <ChevronRight className="h-4 w-4 text-slate-400" />
                         </div>
                       </div>
@@ -3749,7 +4138,7 @@ function ProdutividadePage() {
       </Tabs>
 
       <UploadModal
-        open={uploadOpen}
+        open={uploadOpen && podeEditarProdutividade}
         onClose={() => setUploadOpen(false)}
         onSaved={() => {
           invalidarCacheProdutividade();
@@ -3760,7 +4149,7 @@ function ProdutividadePage() {
       />
 
       <ConfiguracoesDialog
-        open={configOpen}
+        open={configOpen && podeEditarProdutividade}
         onOpenChange={setConfigOpen}
         recursos={recursos}
         datasExistentes={dias.map((d) => d.data)}
@@ -3768,7 +4157,7 @@ function ProdutividadePage() {
       />
 
       <Dialog
-        open={gerenciarOpen}
+        open={gerenciarOpen && podeEditarProdutividade}
         onOpenChange={(v) => {
           if (!v) {
             setRecursosToSave({});
@@ -3960,7 +4349,7 @@ function ProdutividadePage() {
       </Dialog>
 
       <AlertDialog
-        open={!!deletingRecurso}
+        open={podeEditarProdutividade && !!deletingRecurso}
         onOpenChange={(open) => !open && setDeletingRecurso(null)}
       >
         <AlertDialogContent>
@@ -3984,7 +4373,10 @@ function ProdutividadePage() {
       </AlertDialog>
 
       {/* Editar data do dia */}
-      <Dialog open={!!editingDia} onOpenChange={(v) => !v && setEditingDia(null)}>
+      <Dialog
+        open={podeEditarProdutividade && !!editingDia}
+        onOpenChange={(v) => !v && setEditingDia(null)}
+      >
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Editar dia</DialogTitle>
@@ -4008,7 +4400,10 @@ function ProdutividadePage() {
       </Dialog>
 
       {/* Confirmar exclusão */}
-      <AlertDialog open={!!deletingDia} onOpenChange={(v) => !v && setDeletingDia(null)}>
+      <AlertDialog
+        open={podeEditarProdutividade && !!deletingDia}
+        onOpenChange={(v) => !v && setDeletingDia(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Excluir dia?</AlertDialogTitle>
