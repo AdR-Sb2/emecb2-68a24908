@@ -223,6 +223,11 @@ type PlantaCoord = {
   lon: number;
 };
 
+type PlantaInfo = {
+  municipio: string | null;
+  endereco: string | null;
+};
+
 type FieldRecurso = {
   id: number;
   id_recurso: number;
@@ -2399,6 +2404,7 @@ function DayDetail({
   const [equipes, setEquipes] = useState<FieldEquipe[]>([]);
   const [justificativas, setJustificativas] = useState<FieldJustificativa[]>([]);
   const [plantas, setPlantas] = useState<PlantaCoord[]>([]);
+  const [informacoesPlantas, setInformacoesPlantas] = useState<Map<string, PlantaInfo>>(new Map());
   const [loading, setLoading] = useState(true);
   const [filtroEquipes, setFiltroEquipes] = useState<string[]>([]);
   const [filtroStatus, setFiltroStatus] = useState<string[]>([]);
@@ -2447,7 +2453,9 @@ function DayDetail({
           .select("id,dia_id,nome_equipe,tecnicos")
           .eq("dia_id", dia.id),
         supabase.from("field_justificativas").select("*").eq("dia_id", dia.id),
-        supabase.from("elevatorias").select("planta, nome, latitude, longitude"),
+        supabase
+          .from("elevatorias")
+          .select("planta, nome, latitude, longitude, municipio, endereco"),
         supabase
           .from("field_capacidade_dia")
           .select("id_recurso, capacidade_horas")
@@ -2461,6 +2469,25 @@ function DayDetail({
       if (ativRes.data) setAtividades(ativRes.data as FieldAtividade[]);
       if (eqRes.data) setEquipes(eqRes.data as FieldEquipe[]);
       if (justRes.data) setJustificativas(justRes.data as FieldJustificativa[]);
+      if (plantRes.data) {
+        const dadosElevatorias = plantRes.data as Array<{
+          planta: string | null;
+          nome: string;
+          latitude: number | null;
+          longitude: number | null;
+          municipio: string | null;
+          endereco: string | null;
+        }>;
+        const infoPorPlanta = new Map<string, PlantaInfo>();
+        for (const elevatoria of dadosElevatorias) {
+          if (!elevatoria.planta) continue;
+          infoPorPlanta.set(elevatoria.planta.trim().toUpperCase(), {
+            municipio: elevatoria.municipio,
+            endereco: elevatoria.endereco,
+          });
+        }
+        setInformacoesPlantas(infoPorPlanta);
+      }
       const cap = new Map<number, number>();
       for (const c of capRes.data || []) cap.set(c.id_recurso, Number(c.capacidade_horas));
       setCapMap(cap);
@@ -2481,7 +2508,7 @@ function DayDetail({
               longitude: number | null;
             }>
           )
-            .filter((p) => p.planta && p.latitude && p.longitude)
+            .filter((p) => p.planta && p.latitude != null && p.longitude != null)
             .map((p) => ({
               planta: p.planta!.trim().toUpperCase(),
               nome: p.nome,
@@ -2878,23 +2905,47 @@ function DayDetail({
       </div>
 
       {editandoEquipes && (
-        <Card className="border-blue-200 shadow-sm dark:border-blue-900">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Editar equipes, coletores e vínculos das O.S.</CardTitle>
+        <Card className="overflow-hidden border-blue-200 shadow-sm dark:border-blue-900">
+          <CardHeader className="border-b bg-blue-50/70 pb-4 dark:bg-blue-950/20">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg bg-blue-100 p-2 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
+                  <Users className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <CardTitle className="text-sm">
+                    Editar equipes, coletores e vínculos das O.S.
+                  </CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Organize os coletores e distribua as ordens de serviço entre as equipes.
+                  </p>
+                </div>
+              </div>
+              <Badge variant="outline" className="bg-background">
+                {equipesEdicao.length} {equipesEdicao.length === 1 ? "equipe" : "equipes"}
+              </Badge>
+            </div>
             {!vinculoRevisado && (
-              <p className="text-xs text-amber-700">
-                As mudanças ficam salvas, mas não alteram os totais até você revisar os vínculos.
+              <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                As mudanças serão salvas, mas os totais só serão atualizados depois de revisar os
+                vínculos.
               </p>
             )}
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="space-y-5 p-4 sm:p-5">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">Equipes e coletores</h3>
+                <div>
+                  <h3 className="text-sm font-semibold">Equipes e coletores</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Altere os nomes, mova ou adicione coletores.
+                  </p>
+                </div>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
+                  className="gap-1.5"
                   onClick={() => {
                     const id = proximoIdTemporario;
                     setProximoIdTemporario((valor) => valor - 1);
@@ -2911,11 +2962,14 @@ function DayDetail({
                 {equipesEdicao.map((equipe) => {
                   const temOS = equipeTemOS(equipe);
                   return (
-                    <div key={equipe.id} className="space-y-2 rounded-md border p-3">
+                    <div
+                      key={equipe.id}
+                      className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-700 dark:bg-slate-900/40"
+                    >
                       <div className="flex flex-wrap items-center gap-2">
                         <Input
                           aria-label="Nome da equipe"
-                          className="h-9 min-w-48 flex-1"
+                          className="h-10 min-w-48 flex-1 bg-background font-medium"
                           placeholder="Nome da equipe"
                           value={equipe.nome_equipe}
                           onChange={(event) =>
@@ -2932,6 +2986,7 @@ function DayDetail({
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="text-muted-foreground"
                           disabled={temOS}
                           title={temOS ? "Mova as O.S. antes de excluir esta equipe." : undefined}
                           onClick={() =>
@@ -2945,19 +3000,21 @@ function DayDetail({
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {equipe.tecnicos.length === 0 ? (
-                          <span className="text-xs text-slate-500">Nenhum coletor.</span>
+                          <span className="rounded-full border border-dashed px-3 py-1.5 text-xs text-muted-foreground">
+                            Nenhum coletor nesta equipe
+                          </span>
                         ) : (
                           equipe.tecnicos.map((recursoId) => (
                             <div
                               key={recursoId}
-                              className="flex flex-wrap items-center gap-1 rounded-full bg-slate-100 py-1 pl-3 pr-1 text-xs dark:bg-slate-800"
+                              className="flex flex-wrap items-center gap-2 rounded-full border bg-background py-1 pl-3 pr-1 text-xs shadow-sm"
                             >
-                              <span>
+                              <span className="font-medium">
                                 {recursosMap.get(recursoId) || `Coletor ${recursoId}`} ({recursoId})
                               </span>
                               <select
                                 aria-label={`Equipe de destino de ${recursosMap.get(recursoId) || recursoId}`}
-                                className="h-7 rounded border bg-white px-1 dark:bg-slate-900"
+                                className="h-7 max-w-48 rounded-full border-0 bg-slate-100 px-2 text-xs dark:bg-slate-800"
                                 value=""
                                 onChange={(event) => {
                                   if (event.target.value === "remover") {
@@ -2994,16 +3051,17 @@ function DayDetail({
                   </p>
                 )}
               </div>
-              <div className="grid gap-2 rounded-md border border-dashed p-3 sm:grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_auto]">
+              <div className="grid gap-2 rounded-lg border border-dashed border-blue-200 bg-blue-50/40 p-3 dark:border-blue-900 dark:bg-blue-950/10 sm:grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_auto]">
                 <Input
                   aria-label="Buscar coletor por nome ou ID"
                   placeholder="Buscar coletor por nome ou ID"
                   value={buscaColetor}
                   onChange={(event) => setBuscaColetor(event.target.value)}
+                  className="bg-background"
                 />
                 <select
                   aria-label="Coletor disponível"
-                  className="h-10 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+                  className="h-10 rounded-md border border-input bg-background px-2 text-sm"
                   value={recursoParaAdicionar}
                   onChange={(event) => setRecursoParaAdicionar(event.target.value)}
                 >
@@ -3017,7 +3075,7 @@ function DayDetail({
                 <div className="flex gap-2">
                   <select
                     aria-label="Equipe para adicionar coletor"
-                    className="h-10 min-w-32 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+                    className="h-10 min-w-32 rounded-md border border-input bg-background px-2 text-sm"
                     value={equipeParaAdicionar}
                     onChange={(event) => setEquipeParaAdicionar(event.target.value)}
                   >
@@ -3056,103 +3114,152 @@ function DayDetail({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-800"
-                value={equipeDestino}
-                onChange={(event) => setEquipeDestino(event.target.value)}
-              >
-                <option value="">Mover selecionadas para...</option>
-                {equipesEdicao.map((equipe) => (
-                  <option key={equipe.id} value={String(equipe.id)}>
-                    {equipe.nome_equipe || "Equipe sem nome"}
-                  </option>
-                ))}
-                <option value="sem-equipe">Sem equipe</option>
-              </select>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={ordensSelecionadas.length === 0 || !equipeDestino}
-                onClick={() => {
-                  const destino = equipeDestino === "sem-equipe" ? null : Number(equipeDestino);
-                  setEquipeRascunhoPorOm((anterior) => {
-                    const proximo = { ...anterior };
-                    for (const om of ordensSelecionadas) {
-                      if (osJaNaEquipe(om, destino)) delete proximo[om];
-                      else proximo[om] = destino;
-                    }
-                    return proximo;
-                  });
-                  setOrdensSelecionadas([]);
-                  setEquipeDestino("");
-                }}
-              >
-                Mover para equipe
-              </Button>
-              <span className="text-xs text-slate-500">
-                {ordensSelecionadas.length} O.S. selecionada(s)
-              </span>
-            </div>
-            <div className="max-h-72 space-y-1 overflow-y-auto rounded-md border p-2">
-              {ordensParaMover.map(([om, linhas]) => {
-                const equipeIds = new Set(
-                  equipes
-                    .filter((equipe) =>
-                      linhas.some((atividade) =>
-                        atividadePertenceEquipe(
-                          atividade,
-                          { ...dia, vinculo_revisado: vinculoRevisado },
-                          equipe,
+            <section className="space-y-3 border-t pt-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Vínculos das O.S.</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Selecione uma ou mais ordens para alterar a equipe responsável.
+                  </p>
+                </div>
+                <Badge variant="secondary">{ordensParaMover.length} ordens no dia</Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900/50">
+                <select
+                  aria-label="Equipe de destino das ordens selecionadas"
+                  className="h-9 min-w-52 rounded-md border border-input bg-background px-2 text-sm"
+                  value={equipeDestino}
+                  onChange={(event) => setEquipeDestino(event.target.value)}
+                >
+                  <option value="">Mover selecionadas para...</option>
+                  {equipesEdicao.map((equipe) => (
+                    <option key={equipe.id} value={String(equipe.id)}>
+                      {equipe.nome_equipe || "Equipe sem nome"}
+                    </option>
+                  ))}
+                  <option value="sem-equipe">Sem equipe</option>
+                </select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={ordensSelecionadas.length === 0 || !equipeDestino}
+                  onClick={() => {
+                    const destino = equipeDestino === "sem-equipe" ? null : Number(equipeDestino);
+                    setEquipeRascunhoPorOm((anterior) => {
+                      const proximo = { ...anterior };
+                      for (const om of ordensSelecionadas) {
+                        if (osJaNaEquipe(om, destino)) delete proximo[om];
+                        else proximo[om] = destino;
+                      }
+                      return proximo;
+                    });
+                    setOrdensSelecionadas([]);
+                    setEquipeDestino("");
+                  }}
+                >
+                  <ArrowLeftRight className="mr-1.5 h-3.5 w-3.5" />
+                  Mover para equipe
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  {ordensSelecionadas.length} selecionada(s)
+                </span>
+              </div>
+              <div className="max-h-96 space-y-1 overflow-y-auto rounded-lg border bg-background p-2">
+                {ordensParaMover.map(([om, linhas]) => {
+                  const equipeIds = new Set(
+                    equipes
+                      .filter((equipe) =>
+                        linhas.some((atividade) =>
+                          atividadePertenceEquipe(
+                            atividade,
+                            { ...dia, vinculo_revisado: vinculoRevisado },
+                            equipe,
+                          ),
                         ),
-                      ),
-                    )
-                    .map((equipe) => equipe.id),
-                );
-                const pendente = equipeRascunhoPorOm[om];
-                const equipeNome =
-                  pendente !== undefined
-                    ? (equipesEdicao.find((equipe) => equipe.id === pendente)?.nome_equipe ??
-                      "Sem equipe")
-                    : [...equipeIds]
-                        .map(
-                          (id) =>
-                            equipes.find((equipe) => equipe.id === id)?.nome_equipe || "Sem equipe",
-                        )
-                        .join(", ") || "Sem equipe";
-                return (
-                  <label
-                    key={om}
-                    className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    <Checkbox
-                      checked={ordensSelecionadas.includes(om)}
-                      onCheckedChange={(checked) =>
-                        setOrdensSelecionadas((anteriores) =>
-                          checked === true
-                            ? [...anteriores, om]
-                            : anteriores.filter((selecionada) => selecionada !== om),
-                        )
-                      }
-                    />
-                    <span className="font-semibold">O.S. {om}</span>
-                    <span className="min-w-0 flex-1 truncate text-slate-500">
-                      {linhas[0]?.texto_breve || linhas[0]?.tipo_atividade || "Sem descrição"}
-                    </span>
-                    <span
-                      className={
-                        pendente !== undefined ? "font-medium text-blue-700" : "text-slate-500"
-                      }
+                      )
+                      .map((equipe) => equipe.id),
+                  );
+                  const pendente = equipeRascunhoPorOm[om];
+                  const equipeNome =
+                    pendente !== undefined
+                      ? (equipesEdicao.find((equipe) => equipe.id === pendente)?.nome_equipe ??
+                        "Sem equipe")
+                      : [...equipeIds]
+                          .map(
+                            (id) =>
+                              equipes.find((equipe) => equipe.id === id)?.nome_equipe ||
+                              "Sem equipe",
+                          )
+                          .join(", ") || "Sem equipe";
+                  const atividadeOS = linhas[0];
+                  const plantaOS = linhas.find((atividade) => atividade.planta)?.planta || "";
+                  const infoPlanta = informacoesPlantas.get(plantaOS.trim().toUpperCase());
+                  return (
+                    <label
+                      key={om}
+                      className={`flex cursor-pointer flex-col gap-2 rounded-md border px-3 py-2.5 text-xs transition-colors sm:flex-row sm:items-center ${
+                        ordensSelecionadas.includes(om)
+                          ? "border-blue-300 bg-blue-50/70 dark:border-blue-800 dark:bg-blue-950/30"
+                          : "border-transparent hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-700 dark:hover:bg-slate-800/60"
+                      }`}
                     >
-                      {pendente !== undefined ? `→ ${equipeNome}` : equipeNome}
-                    </span>
-                  </label>
-                );
-              })}
-              {ordensParaMover.length === 0 && (
-                <p className="p-2 text-xs text-slate-500">Nenhuma O.S. encontrada neste dia.</p>
-              )}
-            </div>
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <Checkbox
+                          className="mt-0.5"
+                          checked={ordensSelecionadas.includes(om)}
+                          onCheckedChange={(checked) =>
+                            setOrdensSelecionadas((anteriores) =>
+                              checked === true
+                                ? [...anteriores, om]
+                                : anteriores.filter((selecionada) => selecionada !== om),
+                            )
+                          }
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">O.S. {om}</span>
+                            <span className="truncate text-muted-foreground">
+                              {atividadeOS?.texto_breve ||
+                                atividadeOS?.tipo_atividade ||
+                                "Sem descrição"}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="h-3 w-3 shrink-0" />
+                              {plantaOS || "Planta não informada"}
+                            </span>
+                            <span>
+                              <span className="font-medium text-foreground/70">Município:</span>{" "}
+                              {infoPlanta?.municipio || "—"}
+                            </span>
+                            <span
+                              className="min-w-0 truncate"
+                              title={infoPlanta?.endereco || undefined}
+                            >
+                              <span className="font-medium text-foreground/70">Endereço:</span>{" "}
+                              {infoPlanta?.endereco || "—"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] ${
+                          pendente !== undefined
+                            ? "bg-blue-100 font-medium text-blue-800 dark:bg-blue-900/50 dark:text-blue-200"
+                            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                        }`}
+                      >
+                        {pendente !== undefined ? `→ ${equipeNome}` : equipeNome}
+                      </span>
+                    </label>
+                  );
+                })}
+                {ordensParaMover.length === 0 && (
+                  <p className="p-2 text-xs text-slate-500">Nenhuma O.S. encontrada neste dia.</p>
+                )}
+              </div>
+            </section>
             {!vinculoRevisado && (
               <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
                 {erroAmbiguidades ? (
