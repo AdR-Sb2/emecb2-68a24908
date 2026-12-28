@@ -25,6 +25,30 @@ describe("operações de edição de equipes da produtividade", () => {
     expect(resultado.alteracoes).toBe(2);
   });
 
+  it("permite distribuir O.S. do mesmo coletor para equipes diferentes", () => {
+    const equipes = [
+      { id: 8, nome_equipe: "Equipe A", tecnicos: [21] },
+      { id: 9, nome_equipe: "Equipe B", tecnicos: [21] },
+    ];
+    const resultado = construirOperacoesEdicaoDia(
+      equipes,
+      equipes,
+      { 9001: 8, 9002: 9 },
+      new Map([
+        [9001, [71]],
+        [9002, [72]],
+      ]),
+      {},
+      false,
+    );
+
+    expect(resultado.operacoes.mover_os).toEqual([
+      { atividade_ids: [71], para_equipe_id: 8 },
+      { atividade_ids: [72], para_equipe_id: 9 },
+    ]);
+    expect(resultado.alteracoes).toBe(2);
+  });
+
   it("registra rename, inclusão, exclusão e escolha para acompanhar notas", () => {
     const notasAcompanham = { [chaveNotasColetor(8, 21)]: true };
     const resultado = construirOperacoesEdicaoDia(

@@ -94,7 +94,10 @@ import { DashboardComparacao, type DashboardActions } from "@/components/produti
 import { invalidarCacheProdutividade } from "@/lib/produtividade-cache";
 import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
 import { construirOperacoesEdicaoDia, chaveNotasColetor } from "@/lib/produtividade-edicao-equipes";
+import { isAtividadeAdministrativa, isOrdemServicoContabilizada } from "@/lib/produtividade-os";
+import { diaBloqueadoPorMesAdicionado } from "@/lib/produtividade-mes";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
+import { ProdutividadeAdicionarMes } from "@/components/produtividade-adicionar-mes";
 import { SeletorBaixada } from "@/components/seletor-baixada";
 import { useBaixada } from "@/lib/baixada-context";
 import {
@@ -237,23 +240,6 @@ type FieldRecurso = {
 
 // ─── Constants ────────────────────────────────────────────────
 
-const ATIVIDADES_ADMINISTRATIVAS = [
-  "DDS",
-  "ALMOÇO",
-  "ALMOCO",
-  "RETORNO PARA BASE",
-  "MONTAR EQUIPE",
-  "SEPARAR MATERIAL / FERRAMENTA",
-  "SEPARAR MATERIAL / FERRAMENTAS",
-  "FEEDBACK",
-  "PROBLEMAS COM VEÍCULO",
-  "PROBLEMAS COM VEICULO",
-  "REUNIÃO",
-  "REUNIÕES",
-  "REUNIAO",
-  "TREINAMENTO",
-];
-
 const EQUIPE_COLORS = [
   { bg: "bg-blue-50", text: "text-blue-700", border: "border-blue-200", hex: "#3b82f6" },
   { bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", hex: "#10b981" },
@@ -291,11 +277,6 @@ function normalizeStatus(s: string): string {
   return lower;
 }
 
-function isAtividadeAdministrativa(tipo: string | null | undefined): boolean {
-  if (!tipo) return false;
-  return ATIVIDADES_ADMINISTRATIVAS.includes(tipo.toUpperCase().trim());
-}
-
 function breakdownHoras(atividades: FieldAtividade[]): {
   os: number;
   dds: number;
@@ -311,7 +292,12 @@ function breakdownHoras(atividades: FieldAtividade[]): {
     if (norm === "DDS") b.dds += m;
     else if (norm === "ALMOÇO" || norm === "ALMOCO") b.almoco += m;
     else if (norm === "RETORNO PARA BASE") b.desloc += m;
-    else if (isAtividadeAdministrativa(a.tipo_atividade)) b.outras += m;
+    else if (
+      isAtividadeAdministrativa(a.tipo_atividade) ||
+      norm.startsWith("ABASTECIMENTO") ||
+      String(a.ordem_manutencao ?? "").startsWith("39")
+    )
+      b.outras += m;
     else b.os += m;
   }
   return b;
@@ -381,8 +367,7 @@ function calcAlmocoMin(atividades: FieldAtividade[]): number {
 function dedupOS(atividades: FieldAtividade[]) {
   const groups = new Map<number, string[]>();
   for (const a of atividades) {
-    if (isAtividadeAdministrativa(a.tipo_atividade)) continue;
-    if (!a.ordem_manutencao) continue;
+    if (!isOrdemServicoContabilizada(a.ordem_manutencao, a.tipo_atividade)) continue;
     const om = a.ordem_manutencao;
     const arr = groups.get(om);
     if (arr) arr.push(normalizeStatus(a.status));
@@ -1140,7 +1125,7 @@ function EquipeSection({
     const map: Record<string, number> = {};
     const vistos = new Set<string>();
     for (const a of equipeAtividades) {
-      if (isAtividadeAdministrativa(a.tipo_atividade)) continue;
+      if (!isOrdemServicoContabilizada(a.ordem_manutencao, a.tipo_atividade)) continue;
       const key = a.ordem_manutencao ? `om:${a.ordem_manutencao}` : `at:${a.id_atividade}`;
       if (vistos.has(key)) continue;
       vistos.add(key);
@@ -1179,13 +1164,7 @@ function EquipeSection({
       const vistosTec = new Set<string>();
       for (const a of techAtividades) {
         const norm = (a.tipo_atividade || "").toUpperCase().trim();
-        if (
-          norm === "ALMOÇO" ||
-          norm === "ALMOCO" ||
-          norm === "DDS" ||
-          isAtividadeAdministrativa(a.tipo_atividade)
-        )
-          continue;
+        if (!isOrdemServicoContabilizada(a.ordem_manutencao, a.tipo_atividade)) continue;
         const key = a.ordem_manutencao ? `om:${a.ordem_manutencao}` : `at:${a.id_atividade}`;
         if (vistosTec.has(key)) continue;
         vistosTec.add(key);
@@ -1800,6 +1779,35 @@ function UploadModal({
       );
       return;
     }
+    const mesSelecionado = `${dataDia.slice(0, 7)}-01`;
+    const { data: mesAdicionado, error: mesError } = await supabase
+      .from("field_produtividade_meses")
+      .select("id,mes,baixada")
+      .eq("mes", mesSelecionado)
+      .eq("baixada", baixadaDestino)
+      .maybeSingle();
+    const tabelaMesesIndisponivel =
+      mesError?.code === "42P01" ||
+      mesError?.code === "PGRST205" ||
+      mesError?.message.includes("field_produtividade_meses");
+    if (mesError && !tabelaMesesIndisponivel) {
+      toast.error(`Não foi possível verificar se o mês foi adicionado: ${mesError.message}`);
+      return;
+    }
+    if (
+      diaBloqueadoPorMesAdicionado(
+        mesAdicionado
+          ? { mes: String(mesAdicionado.mes), baixada: Number(mesAdicionado.baixada) }
+          : null,
+        dataDia,
+        baixadaDestino,
+      )
+    ) {
+      toast.error(
+        `Este mês já foi adicionado na ${baixadaLabel(baixadaDestino)}. Exclua o mês adicionado antes de importar dias deste período.`,
+      );
+      return;
+    }
     setIsSaving(true);
     let createdDiaId: number | null = null;
     try {
@@ -1986,7 +1994,11 @@ function UploadModal({
         await onSaved();
       }
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("field_dias_data_key")) {
+      if (msg.includes("MES_PRODUTIVIDADE_CONFLITA_DIARIO")) {
+        toast.error(
+          `Este mês já foi adicionado na ${baixadaLabel(baixadaDestino)}. Exclua o mês adicionado antes de importar dias deste período.`,
+        );
+      } else if (msg.includes("field_dias_data_key")) {
         toast.error(
           "Já existe um dia cadastrado com essa data. Atualize a lista ou exclua o dia existente e tente novamente.",
         );
@@ -2427,6 +2439,8 @@ function DayDetail({
   const [ordensSelecionadas, setOrdensSelecionadas] = useState<number[]>([]);
   const [equipeDestino, setEquipeDestino] = useState("");
   const [equipeRascunhoPorOm, setEquipeRascunhoPorOm] = useState<Record<number, number | null>>({});
+  const [somenteOrdensServico, setSomenteOrdensServico] = useState(true);
+  const [tiposAtividadeSelecionados, setTiposAtividadeSelecionados] = useState<string[]>([]);
   const [notasAcompanham, setNotasAcompanham] = useState<Record<string, boolean>>({});
   const [destinoNotasPorColetor, setDestinoNotasPorColetor] = useState<
     Record<string, number | null>
@@ -2525,31 +2539,155 @@ function DayDetail({
   const ordensParaMover = useMemo(() => {
     const grupos = new Map<number, FieldAtividade[]>();
     for (const atividade of atividades) {
-      if (!atividade.ordem_manutencao || atividade.ordem_manutencao <= 0) continue;
-      const grupo = grupos.get(atividade.ordem_manutencao) || [];
+      const chave = atividade.ordem_manutencao > 0 ? atividade.ordem_manutencao : -atividade.id;
+      const grupo = grupos.get(chave) || [];
       grupo.push(atividade);
-      grupos.set(atividade.ordem_manutencao, grupo);
+      grupos.set(chave, grupo);
     }
     return [...grupos.entries()].sort(([a], [b]) => a - b);
   }, [atividades]);
 
-  const atividadesPorOm = useMemo(() => {
-    const grupos = new Map<number, number[]>();
-    for (const atividade of atividades) {
-      if (!atividade.ordem_manutencao || atividade.ordem_manutencao <= 0) continue;
-      const ids = grupos.get(atividade.ordem_manutencao) || [];
-      ids.push(atividade.id);
-      grupos.set(atividade.ordem_manutencao, ids);
+  const tiposAtividadeDisponiveis = useMemo(
+    () =>
+      [
+        ...new Set(
+          atividades.map((atividade) => (atividade.tipo_atividade || "").trim()).filter(Boolean),
+        ),
+      ].sort((a, b) => a.localeCompare(b, "pt-BR")),
+    [atividades],
+  );
+
+  const ordensFiltradas = useMemo(
+    () =>
+      ordensParaMover.filter(([, linhas]) => {
+        if (
+          somenteOrdensServico &&
+          !linhas.some((atividade) =>
+            isOrdemServicoContabilizada(atividade.ordem_manutencao, atividade.tipo_atividade),
+          )
+        ) {
+          return false;
+        }
+        return (
+          tiposAtividadeSelecionados.length === 0 ||
+          linhas.some((atividade) =>
+            tiposAtividadeSelecionados.includes((atividade.tipo_atividade || "").trim()),
+          )
+        );
+      }),
+    [ordensParaMover, somenteOrdensServico, tiposAtividadeSelecionados],
+  );
+
+  const equipesElegiveisPorOm = useMemo(() => {
+    const mapa = new Map<number, FieldEquipe[]>();
+    for (const [om, linhas] of ordensParaMover) {
+      const recursosOS = new Set(
+        linhas.map((atividade) => atividade.id_recurso).filter((id): id is number => id != null),
+      );
+      const equipesRegistradasOS = new Set(
+        linhas.map((atividade) => atividade.equipe_id).filter((id): id is number => id != null),
+      );
+      mapa.set(
+        om,
+        equipesEdicao.filter(
+          (equipe) =>
+            recursosOS.size === 0 ||
+            equipe.tecnicos.some((id) => recursosOS.has(id)) ||
+            equipesRegistradasOS.has(equipe.id),
+        ),
+      );
     }
-    return grupos;
-  }, [atividades]);
+    return mapa;
+  }, [ordensParaMover, equipesEdicao]);
+
+  const equipesAtuaisPorOm = useMemo(() => {
+    const mapa = new Map<number, number[]>();
+    for (const [om, linhas] of ordensParaMover) {
+      const equipesPersistidas = [
+        ...new Set(
+          linhas.map((atividade) => atividade.equipe_id).filter((id): id is number => id != null),
+        ),
+      ];
+      const ids =
+        equipesPersistidas.length > 0
+          ? equipesPersistidas
+          : vinculoRevisado
+            ? []
+            : equipes
+                .filter((equipe) =>
+                  linhas.some((atividade) =>
+                    atividadePertenceEquipe(atividade, { ...dia, vinculo_revisado: false }, equipe),
+                  ),
+                )
+                .map((equipe) => equipe.id);
+      mapa.set(om, ids);
+    }
+    return mapa;
+  }, [ordensParaMover, equipes, vinculoRevisado, dia]);
+
+  const itensAmbiguosSemDestino = useMemo(
+    () =>
+      ordensParaMover.filter(([om]) => {
+        if (equipeRascunhoPorOm[om] !== undefined) return false;
+        const atuais = equipesAtuaisPorOm.get(om) || [];
+        return atuais.length !== 1 && (equipesElegiveisPorOm.get(om)?.length || 0) > 1;
+      }),
+    [ordensParaMover, equipeRascunhoPorOm, equipesAtuaisPorOm, equipesElegiveisPorOm],
+  );
+
+  const ordensSelecionadasVisiveis = ordensSelecionadas.filter((om) =>
+    ordensFiltradas.some(([ordem]) => ordem === om),
+  );
+
+  const equipesComunsSelecionadas = useMemo(() => {
+    if (ordensSelecionadasVisiveis.length === 0) return [];
+    const elegiveis = equipesElegiveisPorOm.get(ordensSelecionadasVisiveis[0]) || [];
+    return elegiveis.filter((equipe) =>
+      ordensSelecionadasVisiveis.every((om) =>
+        (equipesElegiveisPorOm.get(om) || []).some((candidata) => candidata.id === equipe.id),
+      ),
+    );
+  }, [ordensSelecionadasVisiveis, equipesElegiveisPorOm]);
+
+  const destinosOSParaSalvar = useMemo(() => {
+    const destinos = { ...equipeRascunhoPorOm };
+    if (!marcarRevisado || vinculoRevisado) return destinos;
+    for (const [om, linhas] of ordensParaMover) {
+      if (destinos[om] !== undefined) continue;
+      const equipesAtuais = equipesAtuaisPorOm.get(om) || [];
+      if (equipesAtuais.length === 1) {
+        const jaTodasVinculadas =
+          linhas.length > 0 &&
+          linhas.every((atividade) => atividade.equipe_id === equipesAtuais[0]);
+        if (!jaTodasVinculadas) destinos[om] = equipesAtuais[0];
+        continue;
+      }
+      const elegiveis = equipesElegiveisPorOm.get(om) || [];
+      if (elegiveis.length === 1) destinos[om] = elegiveis[0].id;
+      else if (elegiveis.length === 0) destinos[om] = null;
+    }
+    return destinos;
+  }, [
+    equipeRascunhoPorOm,
+    marcarRevisado,
+    vinculoRevisado,
+    ordensParaMover,
+    equipesAtuaisPorOm,
+    equipesElegiveisPorOm,
+  ]);
+
+  const atividadesPorOm = useMemo(() => {
+    return new Map(
+      ordensParaMover.map(([chave, linhas]) => [chave, linhas.map((linha) => linha.id)]),
+    );
+  }, [ordensParaMover]);
 
   const previewEdicao = useMemo(
     () =>
       construirOperacoesEdicaoDia(
         equipes,
         equipesEdicao,
-        equipeRascunhoPorOm,
+        destinosOSParaSalvar,
         atividadesPorOm,
         notasAcompanham,
         marcarRevisado && !vinculoRevisado,
@@ -2558,7 +2696,7 @@ function DayDetail({
     [
       equipes,
       equipesEdicao,
-      equipeRascunhoPorOm,
+      destinosOSParaSalvar,
       atividadesPorOm,
       notasAcompanham,
       marcarRevisado,
@@ -2580,7 +2718,8 @@ function DayDetail({
   }, [buscaColetor, equipesEdicao, recursosMap]);
 
   const osJaNaEquipe = (om: number, destino: number | null) => {
-    const linhas = atividades.filter((atividade) => atividade.ordem_manutencao === om);
+    const atividadeIds = new Set(atividadesPorOm.get(om) || []);
+    const linhas = atividades.filter((atividade) => atividadeIds.has(atividade.id));
     if (linhas.length === 0) return true;
     return linhas.every((atividade) => {
       if (vinculoRevisado || marcarRevisado) return atividade.equipe_id === destino;
@@ -2595,9 +2734,11 @@ function DayDetail({
 
   const equipeTemOS = (equipe: FieldEquipe) =>
     atividades.some((atividade) => {
-      if (!atividade.ordem_manutencao || atividade.ordem_manutencao <= 0) return false;
-      const destinoPlanejado = equipeRascunhoPorOm[atividade.ordem_manutencao];
+      const chaveAtividade =
+        atividade.ordem_manutencao > 0 ? atividade.ordem_manutencao : -atividade.id;
+      const destinoPlanejado = equipeRascunhoPorOm[chaveAtividade];
       if (destinoPlanejado !== undefined) return destinoPlanejado === equipe.id;
+      if (atividade.ordem_manutencao <= 0) return false;
       if (atividade.equipe_id === equipe.id) return true;
       if (vinculoRevisado || marcarRevisado) {
         return atividade.equipe_id === equipe.id;
@@ -2609,6 +2750,8 @@ function DayDetail({
     setEquipesEdicao(equipes.map((equipe) => ({ ...equipe, tecnicos: [...equipe.tecnicos] })));
     setProximoIdTemporario(-1);
     setEquipeRascunhoPorOm({});
+    setSomenteOrdensServico(true);
+    setTiposAtividadeSelecionados([]);
     setNotasAcompanham({});
     setDestinoNotasPorColetor({});
     setMarcarRevisado(false);
@@ -2620,6 +2763,8 @@ function DayDetail({
     setEditandoEquipes(false);
     setEquipesEdicao([]);
     setEquipeRascunhoPorOm({});
+    setSomenteOrdensServico(true);
+    setTiposAtividadeSelecionados([]);
     setNotasAcompanham({});
     setDestinoNotasPorColetor({});
     setOrdensSelecionadas([]);
@@ -2811,6 +2956,12 @@ function DayDetail({
     }
     if (marcarRevisado && ambiguidadesPendentes !== 0 && !confirmarAmbiguidades) {
       toast.error("Confirme que revisou os vínculos ambíguos pendentes antes de finalizar.");
+      return;
+    }
+    if (marcarRevisado && itensAmbiguosSemDestino.length > 0) {
+      toast.error(
+        `Escolha uma equipe para cada O.S. ou atividade ambígua (${itensAmbiguosSemDestino.length} pendente(s)).`,
+      );
       return;
     }
     if (marcarRevisado && erroAmbiguidades) {
@@ -3117,12 +3268,73 @@ function DayDetail({
             <section className="space-y-3 border-t pt-4">
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-semibold">Vínculos das O.S.</h3>
+                  <h3 className="text-sm font-semibold">Distribuição por equipe</h3>
                   <p className="text-xs text-muted-foreground">
-                    Selecione uma ou mais ordens para alterar a equipe responsável.
+                    Defina a equipe de cada ordem. A equipe escolhida precisa ter um dos coletores
+                    da O.S.
                   </p>
                 </div>
-                <Badge variant="secondary">{ordensParaMover.length} ordens no dia</Badge>
+                <Badge variant="secondary">
+                  {ordensFiltradas.length} de {ordensParaMover.length} itens
+                </Badge>
+              </div>
+              <div className="space-y-3 rounded-lg border bg-background p-3">
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={somenteOrdensServico}
+                    onCheckedChange={(checked) => setSomenteOrdensServico(checked === true)}
+                  />
+                  <span>
+                    <span className="block text-sm font-medium">Ordem de Serviço</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Ligado por padrão; oculta DDS, abastecimento, atividades administrativas e
+                      ordens iniciadas por 39. Este filtro só altera a lista, não os totais salvos.
+                    </span>
+                  </span>
+                </label>
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">Tipo de atividade</p>
+                  <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                    <button
+                      type="button"
+                      aria-pressed={tiposAtividadeSelecionados.length === 0}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] ${
+                        tiposAtividadeSelecionados.length === 0
+                          ? "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200"
+                          : "text-muted-foreground hover:bg-muted"
+                      }`}
+                      onClick={() => setTiposAtividadeSelecionados([])}
+                    >
+                      Todos os tipos
+                    </button>
+                    {tiposAtividadeDisponiveis.map((tipo) => {
+                      const selecionado = tiposAtividadeSelecionados.includes(tipo);
+                      return (
+                        <button
+                          key={tipo}
+                          type="button"
+                          aria-pressed={selecionado}
+                          className={`max-w-full truncate rounded-full border px-2.5 py-1 text-[11px] ${
+                            selecionado
+                              ? "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200"
+                              : "text-muted-foreground hover:bg-muted"
+                          }`}
+                          title={tipo}
+                          onClick={() =>
+                            setTiposAtividadeSelecionados((anteriores) =>
+                              selecionado
+                                ? anteriores.filter((item) => item !== tipo)
+                                : [...anteriores, tipo],
+                            )
+                          }
+                        >
+                          {tipo}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900/50">
                 <select
@@ -3132,7 +3344,7 @@ function DayDetail({
                   onChange={(event) => setEquipeDestino(event.target.value)}
                 >
                   <option value="">Mover selecionadas para...</option>
-                  {equipesEdicao.map((equipe) => (
+                  {equipesComunsSelecionadas.map((equipe) => (
                     <option key={equipe.id} value={String(equipe.id)}>
                       {equipe.nome_equipe || "Equipe sem nome"}
                     </option>
@@ -3142,12 +3354,19 @@ function DayDetail({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={ordensSelecionadas.length === 0 || !equipeDestino}
+                  disabled={
+                    ordensSelecionadasVisiveis.length === 0 ||
+                    !equipeDestino ||
+                    (equipeDestino !== "sem-equipe" &&
+                      !equipesComunsSelecionadas.some(
+                        (equipe) => String(equipe.id) === equipeDestino,
+                      ))
+                  }
                   onClick={() => {
                     const destino = equipeDestino === "sem-equipe" ? null : Number(equipeDestino);
                     setEquipeRascunhoPorOm((anterior) => {
                       const proximo = { ...anterior };
-                      for (const om of ordensSelecionadas) {
+                      for (const om of ordensSelecionadasVisiveis) {
                         if (osJaNaEquipe(om, destino)) delete proximo[om];
                         else proximo[om] = destino;
                       }
@@ -3161,43 +3380,38 @@ function DayDetail({
                   Mover para equipe
                 </Button>
                 <span className="text-xs text-muted-foreground">
-                  {ordensSelecionadas.length} selecionada(s)
+                  {ordensSelecionadasVisiveis.length} selecionada(s)
                 </span>
               </div>
               <div className="max-h-96 space-y-1 overflow-y-auto rounded-lg border bg-background p-2">
-                {ordensParaMover.map(([om, linhas]) => {
-                  const equipeIds = new Set(
-                    equipes
-                      .filter((equipe) =>
-                        linhas.some((atividade) =>
-                          atividadePertenceEquipe(
-                            atividade,
-                            { ...dia, vinculo_revisado: vinculoRevisado },
-                            equipe,
-                          ),
-                        ),
-                      )
-                      .map((equipe) => equipe.id),
-                  );
+                {ordensFiltradas.map(([om, linhas]) => {
+                  const equipesAtuais = equipesAtuaisPorOm.get(om) || [];
+                  const equipesElegiveis = equipesElegiveisPorOm.get(om) || [];
                   const pendente = equipeRascunhoPorOm[om];
-                  const equipeNome =
+                  const destinoAtual =
                     pendente !== undefined
-                      ? (equipesEdicao.find((equipe) => equipe.id === pendente)?.nome_equipe ??
-                        "Sem equipe")
-                      : [...equipeIds]
-                          .map(
-                            (id) =>
-                              equipes.find((equipe) => equipe.id === id)?.nome_equipe ||
-                              "Sem equipe",
-                          )
-                          .join(", ") || "Sem equipe";
+                      ? pendente
+                      : equipesAtuais.length === 1
+                        ? equipesAtuais[0]
+                        : equipesAtuais.length === 0 && equipesElegiveis.length === 1
+                          ? equipesElegiveis[0].id
+                          : equipesAtuais.length === 0 && equipesElegiveis.length === 0
+                            ? null
+                            : undefined;
                   const atividadeOS = linhas[0];
                   const plantaOS = linhas.find((atividade) => atividade.planta)?.planta || "";
                   const infoPlanta = informacoesPlantas.get(plantaOS.trim().toUpperCase());
+                  const coletoresOS = [
+                    ...new Set(
+                      linhas
+                        .map((atividade) => atividade.id_recurso)
+                        .filter((id): id is number => id != null),
+                    ),
+                  ];
                   return (
-                    <label
+                    <div
                       key={om}
-                      className={`flex cursor-pointer flex-col gap-2 rounded-md border px-3 py-2.5 text-xs transition-colors sm:flex-row sm:items-center ${
+                      className={`flex flex-col gap-2 rounded-md border px-3 py-2.5 text-xs transition-colors sm:flex-row sm:items-center ${
                         ordensSelecionadas.includes(om)
                           ? "border-blue-300 bg-blue-50/70 dark:border-blue-800 dark:bg-blue-950/30"
                           : "border-transparent hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-700 dark:hover:bg-slate-800/60"
@@ -3206,6 +3420,7 @@ function DayDetail({
                       <div className="flex min-w-0 flex-1 items-start gap-2.5">
                         <Checkbox
                           className="mt-0.5"
+                          aria-label={`Selecionar ${om > 0 ? `O.S. ${om}` : atividadeOS?.tipo_atividade || "atividade"}`}
                           checked={ordensSelecionadas.includes(om)}
                           onCheckedChange={(checked) =>
                             setOrdensSelecionadas((anteriores) =>
@@ -3217,7 +3432,9 @@ function DayDetail({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-foreground">O.S. {om}</span>
+                            <span className="font-semibold text-foreground">
+                              {om > 0 ? `O.S. ${om}` : atividadeOS?.tipo_atividade || "Atividade"}
+                            </span>
                             <span className="truncate text-muted-foreground">
                               {atividadeOS?.texto_breve ||
                                 atividadeOS?.tipo_atividade ||
@@ -3233,6 +3450,14 @@ function DayDetail({
                               <span className="font-medium text-foreground/70">Município:</span>{" "}
                               {infoPlanta?.municipio || "—"}
                             </span>
+                            <span>
+                              <span className="font-medium text-foreground/70">Coletores:</span>{" "}
+                              {coletoresOS.length > 0
+                                ? coletoresOS
+                                    .map((id) => `${recursosMap.get(id) || id} (${id})`)
+                                    .join(", ")
+                                : "Sem coletor"}
+                            </span>
                             <span
                               className="min-w-0 truncate"
                               title={infoPlanta?.endereco || undefined}
@@ -3243,20 +3468,51 @@ function DayDetail({
                           </div>
                         </div>
                       </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] ${
-                          pendente !== undefined
-                            ? "bg-blue-100 font-medium text-blue-800 dark:bg-blue-900/50 dark:text-blue-200"
-                            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                      <select
+                        aria-label={`Equipe responsável por ${
+                          om > 0 ? `O.S. ${om}` : atividadeOS?.tipo_atividade || "atividade"
                         }`}
+                        className={`h-8 max-w-full shrink-0 rounded-md border px-2 text-[11px] sm:max-w-56 ${
+                          pendente !== undefined
+                            ? "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200"
+                            : "border-input bg-background"
+                        }`}
+                        value={
+                          destinoAtual === undefined
+                            ? ""
+                            : destinoAtual === null
+                              ? "sem-equipe"
+                              : String(destinoAtual)
+                        }
+                        onChange={(event) =>
+                          setEquipeRascunhoPorOm((anterior) => ({
+                            ...anterior,
+                            [om]:
+                              event.target.value === "sem-equipe"
+                                ? null
+                                : Number(event.target.value),
+                          }))
+                        }
                       >
-                        {pendente !== undefined ? `→ ${equipeNome}` : equipeNome}
-                      </span>
-                    </label>
+                        <option value="">
+                          {equipesAtuais.length > 1 || equipesElegiveis.length > 1
+                            ? "Escolha equipe (vínculo ambíguo)"
+                            : "Equipe não selecionada"}
+                        </option>
+                        {equipesElegiveis.map((equipe) => (
+                          <option key={equipe.id} value={String(equipe.id)}>
+                            {equipe.nome_equipe || "Equipe sem nome"}
+                          </option>
+                        ))}
+                        <option value="sem-equipe">Sem equipe</option>
+                      </select>
+                    </div>
                   );
                 })}
-                {ordensParaMover.length === 0 && (
-                  <p className="p-2 text-xs text-slate-500">Nenhuma O.S. encontrada neste dia.</p>
+                {ordensFiltradas.length === 0 && (
+                  <p className="p-2 text-xs text-slate-500">
+                    Nenhuma atividade encontrada com os filtros selecionados.
+                  </p>
                 )}
               </div>
             </section>
@@ -3288,6 +3544,12 @@ function DayDetail({
                     pendente(s).
                   </label>
                 )}
+                {marcarRevisado && itensAmbiguosSemDestino.length > 0 && (
+                  <p className="font-medium text-amber-800">
+                    Selecione uma equipe para os {itensAmbiguosSemDestino.length} vínculos ambíguos
+                    antes de marcar o dia como revisado.
+                  </p>
+                )}
               </div>
             )}
             <div className="flex justify-end gap-2 border-t pt-3">
@@ -3299,7 +3561,11 @@ function DayDetail({
                 Cancelar
               </Button>
               <Button
-                disabled={salvandoEdicao || previewEdicao.alteracoes === 0}
+                disabled={
+                  salvandoEdicao ||
+                  previewEdicao.alteracoes === 0 ||
+                  (marcarRevisado && itensAmbiguosSemDestino.length > 0)
+                }
                 onClick={() => void executarEdicaoEquipes()}
               >
                 {salvandoEdicao && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
@@ -3583,6 +3849,7 @@ function ProdutividadePage() {
   const [recursos, setRecursos] = useState<FieldRecurso[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [mesOpen, setMesOpen] = useState(false);
   const [selectedDia, setSelectedDia] = useState<FieldDia | null>(null);
   const [tab, setTab] = useState<"dias" | "dashboard">(() =>
     new URLSearchParams(location.searchStr).get("aba") === "dashboard" ? "dashboard" : "dias",
@@ -4092,6 +4359,9 @@ function ProdutividadePage() {
                   >
                     <Upload className="mr-1 h-4 w-4" /> Adicionar Dia
                   </Button>
+                  <Button variant="outline" onClick={() => setMesOpen(true)}>
+                    <Plus className="mr-1 h-4 w-4" /> Adicionar Mês
+                  </Button>
                 </>
               )}
             </div>
@@ -4253,6 +4523,12 @@ function ProdutividadePage() {
         }}
         diasExistentes={dias}
         baixadaSelecionada={baixadaSel}
+      />
+
+      <ProdutividadeAdicionarMes
+        open={mesOpen && podeEditarProdutividade}
+        onOpenChange={setMesOpen}
+        onSaved={() => invalidarCacheProdutividade()}
       />
 
       <ConfiguracoesDialog

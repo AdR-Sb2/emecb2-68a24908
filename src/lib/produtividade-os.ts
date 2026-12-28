@@ -1,7 +1,22 @@
-// Regra única de "isto é uma O.S." para os indicadores do Hub que vêm de
-// field_atividades: linhas de atividade administrativa (DDS, almoço,
-// deslocamento...) chegam sem ordem de manutenção, então o número vem vazio,
-// zero ou inválido e não pode entrar na contagem de O.S. executadas.
+// Classificação comum das atividades de field_atividades para os indicadores e
+// para a lista de edição de equipes da Produtividade.
+
+export const ATIVIDADES_ADMINISTRATIVAS = [
+  "DDS",
+  "ALMOÇO",
+  "ALMOCO",
+  "RETORNO PARA BASE",
+  "MONTAR EQUIPE",
+  "SEPARAR MATERIAL / FERRAMENTA",
+  "SEPARAR MATERIAL / FERRAMENTAS",
+  "FEEDBACK",
+  "PROBLEMAS COM VEÍCULO",
+  "PROBLEMAS COM VEICULO",
+  "REUNIÃO",
+  "REUNIÕES",
+  "REUNIAO",
+  "TREINAMENTO",
+] as const;
 
 /**
  * Verdadeiro quando `ordem_manutencao` representa uma O.S. real:
@@ -10,6 +25,21 @@
 export function isOrdemServico(ordem: unknown): boolean {
   const numero = typeof ordem === "number" ? ordem : Number(ordem);
   return Number.isFinite(numero) && Number.isInteger(numero) && numero > 0;
+}
+
+export function isAtividadeAdministrativa(tipo: string | null | undefined): boolean {
+  const tipoNormalizado = (tipo || "").trim().toLocaleUpperCase("pt-BR");
+  return ATIVIDADES_ADMINISTRATIVAS.some((atividade) => atividade === tipoNormalizado);
+}
+
+export function isOrdemServicoContabilizada(
+  ordem: unknown,
+  tipo: string | null | undefined,
+): boolean {
+  if (!isOrdemServico(ordem) || isAtividadeAdministrativa(tipo)) return false;
+  const tipoNormalizado = (tipo || "").trim().toLocaleUpperCase("pt-BR");
+  const ordemNormalizada = String(ordem).trim();
+  return !ordemNormalizada.startsWith("39") && !tipoNormalizado.startsWith("ABASTECIMENTO");
 }
 
 /**

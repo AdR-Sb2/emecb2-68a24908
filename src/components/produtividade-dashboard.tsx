@@ -87,6 +87,8 @@ import {
 } from "@/lib/produtividade-config";
 import { baixadaShortLabel, type Baixada, type SelecaoBaixada } from "@/lib/baixada";
 import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
+import { supabase } from "@/lib/supabase";
+import type { OsMesAdicionado } from "@/lib/produtividade-mes";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
@@ -176,6 +178,8 @@ type Metricas = {
 };
 
 type ComparacaoDef = { id: string; rotulo: string; curto: string };
+type ImportacaoMes = { id: number; mes: string; baixada: Baixada };
+type OsMesAdicionadoDashboard = OsMesAdicionado & { id: number; importacao_id: number };
 
 // ─── Constantes ───────────────────────────────────────────────
 
@@ -381,13 +385,44 @@ function datasReferencia(id: string, datasPeriodo: string[]): string[] {
 }
 
 function categoriaAtividade(a: FieldAtividade): string {
-  const norm = normalizarTipo(a.tipo_atividade);
+  return categoriaTipoAtividade(a.tipo_atividade);
+}
+
+function categoriaTipoAtividade(tipo: string): string {
+  const norm = normalizarTipo(tipo);
   if (ehCorretiva(norm)) return "Corretiva";
   if (ehPreventiva(norm)) return "Preventiva";
   if (ehMelhoria(norm)) return "Engenharia de Manutenção";
   if (norm === "MANUTENÇÃO PREDITIVA") return "Preditiva";
   if (norm === "SERVIÇOS") return "Serviços";
   return "Outros";
+}
+
+function transformarOsMes(item: OsMesAdicionadoDashboard): OsAgrupada {
+  const categoria = categoriaTipoAtividade(item.tipo_atividade);
+  return {
+    key: `mes:${item.importacao_id}:${item.ordem_manutencao}`,
+    om: item.ordem_manutencao,
+    concluida: true,
+    suspensa: false,
+    cancelada: false,
+    hh: 0,
+    corretiva: categoria === "Corretiva",
+    preventiva: categoria === "Preventiva",
+    melhoria: categoria === "Engenharia de Manutenção",
+    categoria,
+    datas: [item.data_execucao],
+    diaIds: [],
+    texto: item.texto_breve,
+    planta: item.planta,
+    area: "",
+    equipes: [],
+    tecnicos: [],
+    participantes: [],
+    hhPorTecnico: {},
+    atividades: [],
+    desvinculada: false,
+  };
 }
 
 function corCategoria(categoria: string): string {
@@ -685,6 +720,11 @@ export function DashboardComparacao({
   const baixadaSelecionada: SelecaoBaixada = baixada ?? 2;
   const { entry: cacheEntry, versao: versaoCache } = useProdutividadeCache(baixadaSelecionada);
   const { dias, atividades, equipes, recursosList, todasDatas } = cacheEntry;
+  const [mesesAdicionados, setMesesAdicionados] = useState<ImportacaoMes[]>([]);
+  const [osMesesAdicionados, setOsMesesAdicionados] = useState<OsMesAdicionadoDashboard[]>([]);
+  const [carregandoListaMeses, setCarregandoListaMeses] = useState(true);
+  const [carregandoMesAdicionado, setCarregandoMesAdicionado] = useState(false);
+  const [erroMesAdicionado, setErroMesAdicionado] = useState<string | null>(null);
 
   const [periodo, setPeriodo] = useState<Periodo>(() =>
     diaInicial ? { type: "day", date: diaInicial } : { type: "mes" },
@@ -696,6 +736,110 @@ export function DashboardComparacao({
     cacheEntry.recursosCarregados && cobreJanela(cacheEntry, inicioPeriodo, fimPeriodo);
   const inicioHistorico = adicionarDias(inicioPeriodo, -LOOKBACK_DIAS);
   const historicoCoberto = cobreJanela(cacheEntry, inicioHistorico, fimPeriodo);
+
+  useEffect(() => {
+    let ativo = true;
+    setCarregandoListaMeses(true);
+    (async () => {
+      let query = supabase.from("field_produtividade_meses").select("id,mes,baixada");
+      query = query.order("mes", { ascending: false });
+      if (baixadaSelecionada === 1 || baixadaSelecionada === 2) {
+        query = query.eq("baixada", baixadaSelecionada);
+      }
+      const { data, error } = await query;
+      if (!ativo) return;
+      if (error) {
+        setMesesAdicionados([]);
+        if (error.code !== "42P01" && error.code !== "PGRST205") {
+          setErroMesAdicionado(error.message);
+        } else {
+          setErroMesAdicionado(null);
+        }
+        setCarregandoListaMeses(false);
+        return;
+      }
+      setErroMesAdicionado(null);
+      setMesesAdicionados((data || []) as ImportacaoMes[]);
+      setCarregandoListaMeses(false);
+    })().catch((error: unknown) => {
+      if (!ativo) return;
+      setMesesAdicionados([]);
+      setErroMesAdicionado(mensagemErroCache(error));
+      setCarregandoListaMeses(false);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [baixadaSelecionada, versaoCache]);
+
+  useEffect(() => {
+    let ativo = true;
+    const inicioMes = inicioHistorico.slice(0, 7);
+    const fimMes = fimPeriodo.slice(0, 7);
+    const importacoes = mesesAdicionados.filter((item) => {
+      const mes = item.mes.slice(0, 7);
+      return mes >= inicioMes && mes <= fimMes;
+    });
+    setOsMesesAdicionados([]);
+    setErroMesAdicionado(null);
+    if (importacoes.length === 0) {
+      setCarregandoMesAdicionado(false);
+      return () => {
+        ativo = false;
+      };
+    }
+    setCarregandoMesAdicionado(true);
+    (async () => {
+      try {
+        const importacaoIds = importacoes.map((item) => item.id);
+        const linhas: OsMesAdicionadoDashboard[] = [];
+        for (let inicio = 0; ; inicio += 1000) {
+          const { data, error } = await supabase
+            .from("field_produtividade_mes_os")
+            .select(
+              "id,importacao_id,ordem_manutencao,data_execucao,tipo_atividade,texto_breve,planta",
+            )
+            .in("importacao_id", importacaoIds)
+            .gte("data_execucao", inicioHistorico)
+            .lte("data_execucao", fimPeriodo)
+            .order("data_execucao")
+            .order("id")
+            .range(inicio, inicio + 999);
+          if (error) throw new Error(error.message);
+          const pagina = (data || []) as unknown as Array<{
+            id: number;
+            importacao_id: number;
+            ordem_manutencao: number;
+            data_execucao: string;
+            tipo_atividade: string;
+            texto_breve: string;
+            planta: string;
+          }>;
+          linhas.push(
+            ...pagina.map((item) => ({
+              id: Number(item.id),
+              importacao_id: Number(item.importacao_id),
+              ordem_manutencao: Number(item.ordem_manutencao),
+              data_execucao: item.data_execucao,
+              tipo_atividade: item.tipo_atividade,
+              texto_breve: item.texto_breve || "",
+              planta: item.planta || "",
+            })),
+          );
+          if (pagina.length < 1000) break;
+        }
+        if (ativo) setOsMesesAdicionados(linhas);
+      } catch (error) {
+        if (!ativo) return;
+        setErroMesAdicionado(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (ativo) setCarregandoMesAdicionado(false);
+      }
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, [mesesAdicionados, inicioHistorico, fimPeriodo, baixadaSelecionada, versaoCache]);
   const inicioPrimeiraTelaRef = useRef(performance.now());
   const primeiraTelaMedidaRef = useRef(false);
   const [filtroEquipe, setFiltroEquipe] = useState("");
@@ -879,8 +1023,9 @@ export function DashboardComparacao({
   const mesesDisponiveis = useMemo(() => {
     const vistos = new Set<string>();
     for (const d of todasDatas) vistos.add(d.slice(0, 7));
+    for (const item of mesesAdicionados) vistos.add(item.mes.slice(0, 7));
     return [...vistos].sort().reverse();
-  }, [todasDatas]);
+  }, [todasDatas, mesesAdicionados]);
 
   const datasPeriodoSet = useMemo(() => new Set(datasPeriodo), [datasPeriodo]);
   const diaPorId = useMemo(() => new Map(dias.map((d) => [d.id, d])), [dias]);
@@ -901,32 +1046,73 @@ export function DashboardComparacao({
     );
   }, [atividades, diaPorId, datasPeriodoSet, equipes, aliases.equipes, aliases.integrantes]);
 
+  const osMesesPeriodo = useMemo(
+    () =>
+      osMesesAdicionados
+        .filter((item) => datasPeriodoSet.has(item.data_execucao))
+        .map(transformarOsMes),
+    [osMesesAdicionados, datasPeriodoSet],
+  );
+  const osPeriodoTotal = useMemo(
+    () => [...osPeriodo, ...osMesesPeriodo],
+    [osPeriodo, osMesesPeriodo],
+  );
+  const temMesAdicionadoPeriodo = osMesesPeriodo.length > 0;
+  const temDadosDiariosPeriodo = osPeriodo.length > 0;
+
   // Filtros adicionais (equipe, técnico, tipo de OS e local) aplicados sobre
   // as O.S. do período. Todos os cálculos abaixo passam a usar esta lista.
   const osFiltrado = useMemo(() => {
-    let lista = osPeriodo;
-    if (filtroEquipe) lista = lista.filter((os) => os.equipes.includes(filtroEquipe));
+    let lista = osPeriodoTotal;
+    if (filtroEquipe)
+      lista = lista.filter((os) => os.key.startsWith("mes:") || os.equipes.includes(filtroEquipe));
     if (filtroTecnico) {
       const id = Number(filtroTecnico);
-      lista = lista.filter((os) => os.hhPorTecnico[id] !== undefined);
+      lista = lista.filter((os) => os.key.startsWith("mes:") || os.hhPorTecnico[id] !== undefined);
     }
     if (filtroTipo) lista = lista.filter((os) => os.categoria === filtroTipo);
     if (filtroLocal) lista = lista.filter((os) => os.planta === filtroLocal);
     if (filtroStatus) lista = lista.filter((os) => encaixaStatus(os, filtroStatus));
     return lista;
-  }, [osPeriodo, filtroEquipe, filtroTecnico, filtroTipo, filtroLocal, filtroStatus]);
+  }, [osPeriodoTotal, filtroEquipe, filtroTecnico, filtroTipo, filtroLocal, filtroStatus]);
+
+  const osFiltradoDiario = useMemo(
+    () => osFiltrado.filter((os) => !os.key.startsWith("mes:")),
+    [osFiltrado],
+  );
 
   const tecnicoFiltradoId = filtroTecnico ? Number(filtroTecnico) : undefined;
   const metricasPeriodo = useMemo(
     () => calcularMetricas(osFiltrado, tecnicoFiltradoId),
     [osFiltrado, tecnicoFiltradoId],
   );
+  const metricasDiariasPeriodo = useMemo(
+    () => calcularMetricas(osFiltradoDiario, tecnicoFiltradoId),
+    [osFiltradoDiario, tecnicoFiltradoId],
+  );
+  const melhoriasPeriodo = useMemo(
+    () => osFiltrado.filter((os) => os.concluida && os.melhoria).length,
+    [osFiltrado],
+  );
+  const demaisTiposPeriodo = useMemo(
+    () => osFiltrado.filter((os) => os.concluida && !os.corretiva && !os.melhoria).length,
+    [osFiltrado],
+  );
 
   const diasComDadosPeriodo = useMemo(
     () => dias.filter((d) => datasPeriodoSet.has(d.data)).length,
     [dias, datasPeriodoSet],
   );
-  const diasPeriodoEfetivos = diasComDadosPeriodo || datasPeriodo.length || 1;
+  const diasPeriodoEfetivos = temMesAdicionadoPeriodo
+    ? new Set([
+        ...dias.filter((dia) => datasPeriodoSet.has(dia.data)).map((dia) => dia.data),
+        ...osMesesAdicionados
+          .filter((item) => datasPeriodoSet.has(item.data_execucao))
+          .map((item) => item.data_execucao),
+      ]).size ||
+      datasPeriodo.length ||
+      1
+    : diasComDadosPeriodo || datasPeriodo.length || 1;
 
   const recursosMap = useMemo(() => {
     const m = new Map<number, string>();
@@ -977,13 +1163,17 @@ export function DashboardComparacao({
       const dia = diaPorId.get(a.dia_id);
       return !!dia && datasRefSet.has(dia.data);
     });
-    return agruparAtividades(
+    const osDiariasRef = agruparAtividades(
       atividadesRef,
       diaPorId,
       equipes,
       aliases.equipes,
       aliases.integrantes,
     );
+    const osMesesRef = osMesesAdicionados
+      .filter((item) => datasRefSet.has(item.data_execucao))
+      .map(transformarOsMes);
+    return [...osDiariasRef, ...osMesesRef];
   }, [
     historicoPronto,
     atividades,
@@ -992,13 +1182,15 @@ export function DashboardComparacao({
     equipes,
     aliases.equipes,
     aliases.integrantes,
+    osMesesAdicionados,
   ]);
   const osRefFiltrado = useMemo(() => {
     let lista = osRef;
-    if (filtroEquipe) lista = lista.filter((os) => os.equipes.includes(filtroEquipe));
+    if (filtroEquipe)
+      lista = lista.filter((os) => os.key.startsWith("mes:") || os.equipes.includes(filtroEquipe));
     if (filtroTecnico) {
       const id = Number(filtroTecnico);
-      lista = lista.filter((os) => os.hhPorTecnico[id] !== undefined);
+      lista = lista.filter((os) => os.key.startsWith("mes:") || os.hhPorTecnico[id] !== undefined);
     }
     if (filtroTipo) lista = lista.filter((os) => os.categoria === filtroTipo);
     if (filtroLocal) lista = lista.filter((os) => os.planta === filtroLocal);
@@ -1209,7 +1401,7 @@ export function DashboardComparacao({
     for (const chave of info.keys()) {
       contagem.set(chave, { exec: 0, susp: 0, canc: 0, total: 0, corretivas: 0 });
     }
-    for (const os of osFiltrado) {
+    for (const os of osFiltradoDiario) {
       for (const chave of os.equipes) {
         const c = contagem.get(chave);
         if (!c) continue;
@@ -1249,7 +1441,7 @@ export function DashboardComparacao({
     equipes,
     diaPorId,
     datasPeriodoSet,
-    osFiltrado,
+    osFiltradoDiario,
     aliases.equipes,
     aliases.integrantes,
     metaTotal,
@@ -1269,7 +1461,7 @@ export function DashboardComparacao({
       if (!datasPeriodoSet.has(dia.data)) continue;
       const equipesDia = equipes.filter((e) => e.dia_id === dia.id);
       if (equipesDia.length === 0) continue;
-      const osDia = osFiltrado.filter((os) => os.concluida && os.datas.includes(dia.data));
+      const osDia = osFiltradoDiario.filter((os) => os.concluida && os.datas.includes(dia.data));
 
       const tecsDia = new Set<number>();
       for (const e of equipesDia) for (const t of e.tecnicos) tecsDia.add(t);
@@ -1312,7 +1504,7 @@ export function DashboardComparacao({
     // O.S. com atividade própria no período (base da média individual).
     const proprias = new Map<number, number>();
 
-    for (const os of osFiltrado) {
+    for (const os of osFiltradoDiario) {
       if (!os.concluida) continue;
       for (const tec of os.tecnicos) {
         if (!membros.has(tec)) continue;
@@ -1354,7 +1546,7 @@ export function DashboardComparacao({
     dias,
     datasPeriodoSet,
     equipes,
-    osFiltrado,
+    osFiltradoDiario,
     cfg,
     datasPeriodo,
     metaTotal,
@@ -1364,49 +1556,53 @@ export function DashboardComparacao({
   ]);
 
   // ── Evolução diária ────────────────────────────────────────
+  const datasGraficoPeriodo = useMemo(() => {
+    const datas = new Set(
+      dias.filter((dia) => datasPeriodoSet.has(dia.data)).map((dia) => dia.data),
+    );
+    for (const os of osFiltrado) {
+      for (const data of os.datas) if (datasPeriodoSet.has(data)) datas.add(data);
+    }
+    return [...datas].sort();
+  }, [dias, datasPeriodoSet, osFiltrado]);
+
   const osPorDia = useMemo(() => {
-    return dias
-      .filter((d) => datasPeriodoSet.has(d.data))
-      .map((d) => {
-        const doDia = osFiltrado.filter((os) => os.datas.includes(d.data));
-        const porEquipe = new Map<string, number>();
-        for (const os of doDia) {
-          if (!os.concluida) continue;
-          for (const chave of os.equipes) porEquipe.set(chave, (porEquipe.get(chave) || 0) + 1);
-        }
-        return {
-          data: d.data.slice(5),
-          dataCompleta: d.data,
-          exec: doDia.filter((os) => os.concluida).length,
-          corretivas: doDia.filter((os) => os.corretiva).length,
-          equipes: [...porEquipe.entries()]
-            .map(([chave, exec]) => ({
-              chave,
-              nome: rotulosEquipe.get(chave)?.nome || chave || "Sem equipe",
-              exec,
-            }))
-            .sort((a, b) => b.exec - a.exec),
-        };
-      })
-      .reverse();
-  }, [dias, datasPeriodoSet, osFiltrado, rotulosEquipe]);
+    return datasGraficoPeriodo.map((dataCompleta) => {
+      const doDia = osFiltrado.filter((os) => os.datas.includes(dataCompleta));
+      const porEquipe = new Map<string, number>();
+      for (const os of doDia) {
+        if (!os.concluida) continue;
+        for (const chave of os.equipes) porEquipe.set(chave, (porEquipe.get(chave) || 0) + 1);
+      }
+      return {
+        data: dataCompleta.slice(5),
+        dataCompleta,
+        exec: doDia.filter((os) => os.concluida).length,
+        corretivas: doDia.filter((os) => os.corretiva).length,
+        equipes: [...porEquipe.entries()]
+          .map(([chave, exec]) => ({
+            chave,
+            nome: rotulosEquipe.get(chave)?.nome || chave || "Sem equipe",
+            exec,
+          }))
+          .sort((a, b) => b.exec - a.exec),
+      };
+    });
+  }, [datasGraficoPeriodo, osFiltrado, rotulosEquipe]);
 
   const composicaoPorDia = useMemo(() => {
-    return dias
-      .filter((d) => datasPeriodoSet.has(d.data))
-      .map((d) => {
-        const row: Record<string, number | string> = { data: d.data.slice(5) };
-        for (const cat of CATEGORIAS) row[cat] = 0;
-        const vistos = new Set<string>();
-        for (const os of osFiltrado) {
-          if (!os.datas.includes(d.data) || vistos.has(os.key)) continue;
-          vistos.add(os.key);
-          row[os.categoria] = (row[os.categoria] as number) + 1;
-        }
-        return row;
-      })
-      .reverse();
-  }, [dias, datasPeriodoSet, osFiltrado]);
+    return datasGraficoPeriodo.map((dataCompleta) => {
+      const row: Record<string, number | string> = { data: dataCompleta.slice(5) };
+      for (const cat of CATEGORIAS) row[cat] = 0;
+      const vistos = new Set<string>();
+      for (const os of osFiltrado) {
+        if (!os.datas.includes(dataCompleta) || vistos.has(os.key)) continue;
+        vistos.add(os.key);
+        row[os.categoria] = (row[os.categoria] as number) + 1;
+      }
+      return row;
+    });
+  }, [datasGraficoPeriodo, osFiltrado]);
 
   // ── Alertas ────────────────────────────────────────────────
   const alertaCorretivas = useMemo<Alerta | null>(() => {
@@ -1549,7 +1745,10 @@ export function DashboardComparacao({
   );
   const refHhCorretiva = valorReferencia((m) => m.hhCorretiva, "acumulado", 0, 0);
   const refHhMelhoria = valorReferencia((m) => m.hhMelhoria, "acumulado", 0, 0);
-  const refMediaEquipe = refOsExec / nEquipesPeriodo;
+  const refOsExecDiario = calcularMetricas(
+    osRefFiltrado.filter((os) => !os.key.startsWith("mes:")),
+  ).osExec;
+  const refMediaEquipe = refOsExecDiario / nEquipesPeriodo;
 
   const linhaOsExec = linhaReferencia(metricasPeriodo.osExec, refOsExec, (n) =>
     Math.round(n).toString(),
@@ -1566,7 +1765,7 @@ export function DashboardComparacao({
   );
   const linhaHhMelhoria = linhaReferencia(metricasPeriodo.hhMelhoria, refHhMelhoria, formatMinutos);
   const linhaMediaEquipe = linhaReferencia(
-    metricasPeriodo.osExec / nEquipesPeriodo,
+    metricasDiariasPeriodo.osExec / nEquipesPeriodo,
     refMediaEquipe,
     (n) => formatNumero(n, 1),
   );
@@ -1671,7 +1870,12 @@ export function DashboardComparacao({
     [onActionsChange],
   );
 
-  if (loading || (!periodoCarregado && !erroPeriodo)) {
+  if (
+    loading ||
+    carregandoListaMeses ||
+    carregandoMesAdicionado ||
+    (!periodoCarregado && !erroPeriodo)
+  ) {
     return (
       <div className="flex min-h-[300px] items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-[#1f7ad6]" />
@@ -1792,43 +1996,50 @@ export function DashboardComparacao({
                 </div>
               </div>
 
-              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
-                <label className={filtroLabelClass(!!filtroEquipe)} htmlFor="prod-filtro-equipe">
-                  Equipe
-                </label>
-                <select
-                  id="prod-filtro-equipe"
-                  value={filtroEquipe}
-                  onChange={(e) => setFiltroEquipe(e.target.value)}
-                  className={`${filtroSelectClass(!!filtroEquipe)} w-full sm:w-[220px]`}
-                >
-                  <option value="">Todas</option>
-                  {opcoesEquipe.map((o) => (
-                    <option key={o.chave} value={o.chave}>
-                      {o.nome}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {temDadosDiariosPeriodo && (
+                <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                  <label className={filtroLabelClass(!!filtroEquipe)} htmlFor="prod-filtro-equipe">
+                    Equipe
+                  </label>
+                  <select
+                    id="prod-filtro-equipe"
+                    value={filtroEquipe}
+                    onChange={(e) => setFiltroEquipe(e.target.value)}
+                    className={`${filtroSelectClass(!!filtroEquipe)} w-full sm:w-[220px]`}
+                  >
+                    <option value="">Todas</option>
+                    {opcoesEquipe.map((o) => (
+                      <option key={o.chave} value={o.chave}>
+                        {o.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-              <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
-                <label className={filtroLabelClass(!!filtroTecnico)} htmlFor="prod-filtro-tecnico">
-                  Técnico
-                </label>
-                <select
-                  id="prod-filtro-tecnico"
-                  value={filtroTecnico}
-                  onChange={(e) => setFiltroTecnico(e.target.value)}
-                  className={`${filtroSelectClass(!!filtroTecnico)} w-full sm:w-[170px]`}
-                >
-                  <option value="">Todos</option>
-                  {opcoesTecnico.map((o) => (
-                    <option key={o.id} value={String(o.id)}>
-                      {o.nome}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {temDadosDiariosPeriodo && (
+                <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
+                  <label
+                    className={filtroLabelClass(!!filtroTecnico)}
+                    htmlFor="prod-filtro-tecnico"
+                  >
+                    Técnico
+                  </label>
+                  <select
+                    id="prod-filtro-tecnico"
+                    value={filtroTecnico}
+                    onChange={(e) => setFiltroTecnico(e.target.value)}
+                    className={`${filtroSelectClass(!!filtroTecnico)} w-full sm:w-[170px]`}
+                  >
+                    <option value="">Todos</option>
+                    {opcoesTecnico.map((o) => (
+                      <option key={o.id} value={String(o.id)}>
+                        {o.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="flex min-w-0 basis-[calc(50%-0.375rem)] flex-col gap-1 sm:basis-auto">
                 <label className={filtroLabelClass(!!filtroTipo)} htmlFor="prod-filtro-tipo">
@@ -2011,6 +2222,27 @@ export function DashboardComparacao({
         </Card>
       )}
 
+      {erroMesAdicionado && (
+        <Card className="border-amber-300 bg-amber-50 shadow-sm">
+          <CardContent className="flex items-center gap-2 p-3 text-xs text-amber-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            Não foi possível carregar os meses adicionados: {erroMesAdicionado}
+          </CardContent>
+        </Card>
+      )}
+
+      {temMesAdicionadoPeriodo && (
+        <Card className="border-sky-200 bg-sky-50 shadow-sm dark:border-sky-900 dark:bg-sky-950/30">
+          <CardContent className="flex items-start gap-2 p-3 text-xs text-sky-900 dark:text-sky-100">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Os totais e gráficos incluem os meses adicionados. Os blocos de equipe e técnico usam
+              somente os dias importados.
+            </span>
+          </CardContent>
+        </Card>
+      )}
+
       {avisosConfiguracaoBaixada.length > 0 && (
         <Card className="border-amber-300 bg-amber-50 shadow-sm dark:border-amber-800 dark:bg-amber-950/30">
           <CardContent className="flex items-start gap-2 p-3 text-xs text-amber-800 dark:text-amber-200">
@@ -2082,7 +2314,9 @@ export function DashboardComparacao({
               <div className="text-[11px] text-slate-500">OS Executadas</div>
               <div className="text-2xl font-bold leading-tight">{metricasPeriodo.osExec}</div>
               <div className="text-[10px] text-slate-400">
-                {metricasPeriodo.osSusp} suspensas · {metricasPeriodo.osCanc} canceladas
+                {temDadosDiariosPeriodo
+                  ? `${metricasPeriodo.osSusp} suspensas · ${metricasPeriodo.osCanc} canceladas`
+                  : "O.S. executadas no mês"}
               </div>
               {renderLinhaComparacao(linhaOsExec, cmp.rotulo)}
             </div>
@@ -2135,39 +2369,43 @@ export function DashboardComparacao({
           </CardContent>
         </Card>
 
-        <Card
-          className="shadow-sm transition hover:border-[#1f7ad6]"
-          onClick={() => abrirDrill("O.S. executadas (horas apontadas)", (os) => os.concluida)}
-        >
-          <CardContent className="flex items-start gap-3 p-3">
-            <Clock className="mt-1 h-7 w-7 shrink-0 text-teal-600" />
-            <div className="min-w-0">
-              <div className="text-[11px] text-slate-500">HH trabalhados</div>
-              <div className="text-2xl font-bold leading-tight">
-                {formatMinutos(metricasPeriodo.hhExec)}
+        {temDadosDiariosPeriodo && (
+          <Card
+            className="shadow-sm transition hover:border-[#1f7ad6]"
+            onClick={() => abrirDrill("O.S. executadas (horas apontadas)", (os) => os.concluida)}
+          >
+            <CardContent className="flex items-start gap-3 p-3">
+              <Clock className="mt-1 h-7 w-7 shrink-0 text-teal-600" />
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500">HH trabalhados</div>
+                <div className="text-2xl font-bold leading-tight">
+                  {formatMinutos(metricasPeriodo.hhExec)}
+                </div>
+                <TooltipProvider delayDuration={200}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <div className="w-fit cursor-help border-b border-dotted border-slate-300 text-[10px] text-slate-500">
+                        Média HH por técnico: {formatMinutos(mediaHhTecnico)}
+                      </div>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      Como é calculado
+                      <br />
+                      HH total do período ÷ técnicos com apontamento no período.
+                      <br />
+                      Considera colaboradores (ID), não equipes.
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+                <div className="text-[10px] text-slate-400">
+                  média {formatMinutos(hhDia)} por dia
+                </div>
+                {renderLinhaComparacao(linhaHh)}
               </div>
-              <TooltipProvider delayDuration={200}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <div className="w-fit cursor-help border-b border-dotted border-slate-300 text-[10px] text-slate-500">
-                      Média HH por técnico: {formatMinutos(mediaHhTecnico)}
-                    </div>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Como é calculado
-                    <br />
-                    HH total do período ÷ técnicos com apontamento no período.
-                    <br />
-                    Considera colaboradores (ID), não equipes.
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-              <div className="text-[10px] text-slate-400">média {formatMinutos(hhDia)} por dia</div>
-              {renderLinhaComparacao(linhaHh)}
-            </div>
-            <ChevronRight className="ml-auto mt-1 h-4 w-4 shrink-0 text-slate-300" />
-          </CardContent>
-        </Card>
+              <ChevronRight className="ml-auto mt-1 h-4 w-4 shrink-0 text-slate-300" />
+            </CardContent>
+          </Card>
+        )}
 
         <Card
           className="shadow-sm transition hover:border-[#1f7ad6]"
@@ -2191,97 +2429,123 @@ export function DashboardComparacao({
 
         <Card className="shadow-sm">
           <CardContent className="flex items-start gap-3 p-3">
-            <Wrench className="mt-1 h-7 w-7 shrink-0 text-orange-500" />
+            <Hammer className="mt-1 h-7 w-7 shrink-0 text-amber-600" />
             <div className="min-w-0">
-              <div className="text-[11px] text-slate-500">HH Corretiva (concluída)</div>
-              <div className="text-2xl font-bold leading-tight">
-                {formatMinutos(metricasPeriodo.hhCorretiva)}
-              </div>
-              <TooltipProvider delayDuration={200}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <div className="w-fit cursor-help border-b border-dotted border-slate-300 text-[10px] text-slate-500">
-                      Média por técnico: {formatMinutos(mediaHhCorretivaTecnico)}
-                    </div>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Como é calculado
-                    <br />
-                    HH de corretivas ÷ técnicos com HH de corretivas no período.
-                    <br />
-                    Considera Corretiva Emergencial + Corretiva Programada.
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-              <div className="text-[10px] text-slate-400">
-                {formatNumero(shareHhCorretiva, 0)}% do HH executado
-              </div>
-              {renderLinhaComparacao(linhaHhCorretiva, undefined, true)}
+              <div className="text-[11px] text-slate-500">Melhorias</div>
+              <div className="text-2xl font-bold leading-tight">{melhoriasPeriodo}</div>
             </div>
           </CardContent>
         </Card>
 
         <Card className="shadow-sm">
           <CardContent className="flex items-start gap-3 p-3">
-            <Hammer className="mt-1 h-7 w-7 shrink-0 text-amber-600" />
+            <ListChecks className="mt-1 h-7 w-7 shrink-0 text-slate-500" />
             <div className="min-w-0">
-              <div className="text-[11px] text-slate-500">HH Melhoria / Engenharia</div>
-              <div className="text-2xl font-bold leading-tight">
-                {formatMinutos(metricasPeriodo.hhMelhoria)}
-              </div>
-              <div className="text-[10px] text-slate-400">
-                {formatNumero(shareHhMelhoria, 0)}% do HH executado
-              </div>
-              {renderLinhaComparacao(linhaHhMelhoria)}
+              <div className="text-[11px] text-slate-500">Demais tipos</div>
+              <div className="text-2xl font-bold leading-tight">{demaisTiposPeriodo}</div>
             </div>
           </CardContent>
         </Card>
 
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Card className="cursor-help shadow-sm">
-                <CardContent className="flex items-start gap-3 p-3">
-                  <Users className="mt-1 h-7 w-7 shrink-0 text-sky-600" />
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-500">Média por Equipe</div>
-                    <div className="text-2xl font-bold leading-tight">
-                      {formatNumero(metricasPeriodo.osExec / nEquipesPeriodo, 1)}
+        {temDadosDiariosPeriodo && (
+          <Card className="shadow-sm">
+            <CardContent className="flex items-start gap-3 p-3">
+              <Wrench className="mt-1 h-7 w-7 shrink-0 text-orange-500" />
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500">HH Corretiva (concluída)</div>
+                <div className="text-2xl font-bold leading-tight">
+                  {formatMinutos(metricasPeriodo.hhCorretiva)}
+                </div>
+                <TooltipProvider delayDuration={200}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <div className="w-fit cursor-help border-b border-dotted border-slate-300 text-[10px] text-slate-500">
+                        Média por técnico: {formatMinutos(mediaHhCorretivaTecnico)}
+                      </div>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      Como é calculado
+                      <br />
+                      HH de corretivas ÷ técnicos com HH de corretivas no período.
+                      <br />
+                      Considera Corretiva Emergencial + Corretiva Programada.
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+                <div className="text-[10px] text-slate-400">
+                  {formatNumero(shareHhCorretiva, 0)}% do HH executado
+                </div>
+                {renderLinhaComparacao(linhaHhCorretiva, undefined, true)}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {temDadosDiariosPeriodo && (
+          <Card className="shadow-sm">
+            <CardContent className="flex items-start gap-3 p-3">
+              <Hammer className="mt-1 h-7 w-7 shrink-0 text-amber-600" />
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500">HH Melhoria / Engenharia</div>
+                <div className="text-2xl font-bold leading-tight">
+                  {formatMinutos(metricasPeriodo.hhMelhoria)}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {formatNumero(shareHhMelhoria, 0)}% do HH executado
+                </div>
+                {renderLinhaComparacao(linhaHhMelhoria)}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {temDadosDiariosPeriodo && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Card className="cursor-help shadow-sm">
+                  <CardContent className="flex items-start gap-3 p-3">
+                    <Users className="mt-1 h-7 w-7 shrink-0 text-sky-600" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-500">Média por Equipe</div>
+                      <div className="text-2xl font-bold leading-tight">
+                        {formatNumero(metricasDiariasPeriodo.osExec / nEquipesPeriodo, 1)}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {rankingEquipes.length} equipe(s) ativa(s)
+                      </div>
+                      {renderLinhaComparacao(linhaMediaEquipe)}
                     </div>
-                    <div className="text-[10px] text-slate-400">
-                      {rankingEquipes.length} equipe(s) ativa(s)
+                  </CardContent>
+                </Card>
+              </TooltipTrigger>
+              <TooltipContent
+                side="bottom"
+                align="start"
+                className="max-h-72 w-60 overflow-auto rounded-lg bg-white p-3 shadow-xl ring-1 ring-slate-200 dark:bg-slate-800 dark:ring-slate-600"
+              >
+                <p className="mb-2 border-b border-slate-100 pb-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">
+                  Média de O.S./dia por técnico
+                </p>
+                {mediaPorTecnico.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">Sem dados no período</p>
+                ) : (
+                  mediaPorTecnico.map((t) => (
+                    <div
+                      key={t.nome}
+                      className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-slate-600 dark:text-slate-300"
+                    >
+                      <span className="truncate">{t.nome}</span>
+                      <span className="shrink-0 font-semibold text-slate-800 dark:text-slate-100">
+                        {t.media.toFixed(1)}
+                      </span>
                     </div>
-                    {renderLinhaComparacao(linhaMediaEquipe)}
-                  </div>
-                </CardContent>
-              </Card>
-            </TooltipTrigger>
-            <TooltipContent
-              side="bottom"
-              align="start"
-              className="max-h-72 w-60 overflow-auto rounded-lg bg-white p-3 shadow-xl ring-1 ring-slate-200 dark:bg-slate-800 dark:ring-slate-600"
-            >
-              <p className="mb-2 border-b border-slate-100 pb-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">
-                Média de O.S./dia por técnico
-              </p>
-              {mediaPorTecnico.length === 0 ? (
-                <p className="text-[11px] text-slate-400">Sem dados no período</p>
-              ) : (
-                mediaPorTecnico.map((t) => (
-                  <div
-                    key={t.nome}
-                    className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-slate-600 dark:text-slate-300"
-                  >
-                    <span className="truncate">{t.nome}</span>
-                    <span className="shrink-0 font-semibold text-slate-800 dark:text-slate-100">
-                      {t.media.toFixed(1)}
-                    </span>
-                  </div>
-                ))
-              )}
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+                  ))
+                )}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
       </div>
 
       {osPorDia.length === 0 && (
@@ -2389,441 +2653,465 @@ export function DashboardComparacao({
         </Card>
       )}
 
-      {/* ── Ranking de equipes ─────────────────────────────── */}
-      <Card className="shadow-sm">
-        <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-          <div>
-            <CardTitle className="text-sm font-semibold">Ranking de Equipes</CardTitle>
-            <p className="text-[11px] text-slate-500">
-              Clique em uma linha para ver as O.S. da equipe.
-            </p>
-          </div>
-          {podeUnificarEquipes && (
-            <Button variant="outline" size="sm" onClick={() => setUnificarAberto(true)}>
-              <GitMerge className="mr-1.5 h-4 w-4" /> Unificar equipes
-            </Button>
-          )}
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          {rankingEquipes.length === 0 ? (
-            <p className="py-6 text-center text-sm text-slate-400">
-              Nenhuma equipe com O.S. no período selecionado.
-            </p>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="text-[11px] uppercase text-muted-foreground">
-                <tr>
-                  <th className="px-2 py-1.5">#</th>
-                  <th className="px-2 py-1.5">Equipe</th>
-                  <th className="px-2 py-1.5 text-right">Téc.</th>
-                  <th className="px-2 py-1.5 text-right">Executadas</th>
-                  <th className="px-2 py-1.5 text-right">Susp./Canc.</th>
-                  <th className="px-2 py-1.5">Contribuição à meta</th>
-                  <th className="px-2 py-1.5 text-right">Corretivas</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rankingEquipes.map((equipe, i) => (
-                  <tr
-                    key={equipe.chave}
-                    className="cursor-pointer border-t transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                    onClick={() => setEquipeDetalhe(equipe)}
-                  >
-                    <td className="px-2 py-1.5 text-muted-foreground">{i + 1}</td>
-                    <td className="max-w-[260px] px-2 py-1.5">
-                      <span className="flex items-center gap-2">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: getEquipeColor(equipe.chave).hex }}
-                        />
-                        <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                          {equipe.nome}
-                        </span>
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
-                      </span>
-                    </td>
-                    <td className="px-2 py-1.5 text-right">{equipe.tecnicos.length}</td>
-                    <td className="px-2 py-1.5 text-right font-semibold">{equipe.exec}</td>
-                    <td className="px-2 py-1.5 text-right text-muted-foreground">
-                      {equipe.susp} / {equipe.canc}
-                    </td>
-                    <td className="px-2 py-1.5">
-                      {equipe.contribPct !== null ? (
+      {temDadosDiariosPeriodo && (
+        <>
+          {/* ── Ranking de equipes ─────────────────────────────── */}
+          <Card className="shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="text-sm font-semibold">Ranking de Equipes</CardTitle>
+                <p className="text-[11px] text-slate-500">
+                  Clique em uma linha para ver as O.S. da equipe.
+                </p>
+              </div>
+              {podeUnificarEquipes && (
+                <Button variant="outline" size="sm" onClick={() => setUnificarAberto(true)}>
+                  <GitMerge className="mr-1.5 h-4 w-4" /> Unificar equipes
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {rankingEquipes.length === 0 ? (
+                <p className="py-6 text-center text-sm text-slate-400">
+                  Nenhuma equipe com O.S. no período selecionado.
+                </p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="text-[11px] uppercase text-muted-foreground">
+                    <tr>
+                      <th className="px-2 py-1.5">#</th>
+                      <th className="px-2 py-1.5">Equipe</th>
+                      <th className="px-2 py-1.5 text-right">Téc.</th>
+                      <th className="px-2 py-1.5 text-right">Executadas</th>
+                      <th className="px-2 py-1.5 text-right">Susp./Canc.</th>
+                      <th className="px-2 py-1.5">Contribuição à meta</th>
+                      <th className="px-2 py-1.5 text-right">Corretivas</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rankingEquipes.map((equipe, i) => (
+                      <tr
+                        key={equipe.chave}
+                        className="cursor-pointer border-t transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                        onClick={() => setEquipeDetalhe(equipe)}
+                      >
+                        <td className="px-2 py-1.5 text-muted-foreground">{i + 1}</td>
+                        <td className="max-w-[260px] px-2 py-1.5">
+                          <span className="flex items-center gap-2">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: getEquipeColor(equipe.chave).hex }}
+                            />
+                            <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                              {equipe.nome}
+                            </span>
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                          </span>
+                        </td>
+                        <td className="px-2 py-1.5 text-right">{equipe.tecnicos.length}</td>
+                        <td className="px-2 py-1.5 text-right font-semibold">{equipe.exec}</td>
+                        <td className="px-2 py-1.5 text-right text-muted-foreground">
+                          {equipe.susp} / {equipe.canc}
+                        </td>
+                        <td className="px-2 py-1.5">
+                          {equipe.contribPct !== null ? (
+                            <TooltipProvider delayDuration={200}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="flex cursor-help items-center gap-2">
+                                    <span className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                                      <span
+                                        className="block h-1.5 rounded-full bg-emerald-500"
+                                        style={{
+                                          width: `${Math.max(0, Math.min(100, equipe.contribPct))}%`,
+                                        }}
+                                      />
+                                    </span>
+                                    <span className="w-10 shrink-0 text-right font-semibold">
+                                      {equipe.contribPct.toFixed(0)}%
+                                    </span>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="top">
+                                  {equipe.exec} O.S. de {formatNumero(equipe.contribTotal, 1)} da
+                                  meta mensal global do período.
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5 text-right">
+                          <span
+                            className={
+                              equipe.corretivas > 0
+                                ? "font-semibold text-red-500"
+                                : "text-muted-foreground"
+                            }
+                          >
+                            {equipe.corretivas}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* ── Ranking de técnicos ────────────────────────────── */}
+          <Card className="shadow-sm">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-semibold">Ranking de Técnicos</CardTitle>
+              <p className="text-[11px] text-slate-500">
+                Meta e % são individuais por colaborador. O.S. e HH são sumarizados pelas equipes em
+                que o colaborador participou no período.
+              </p>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {rankingTecnicos.length === 0 ? (
+                <p className="py-6 text-center text-sm text-slate-400">
+                  Nenhum técnico em equipe no período selecionado.
+                </p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="text-[11px] uppercase text-muted-foreground">
+                    <tr>
+                      <th className="px-2 py-1.5">#</th>
+                      <th className="px-2 py-1.5">Técnico</th>
+                      <th className="px-2 py-1.5">
                         <TooltipProvider delayDuration={200}>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <span className="flex cursor-help items-center gap-2">
-                                <span className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                                  <span
-                                    className="block h-1.5 rounded-full bg-emerald-500"
-                                    style={{
-                                      width: `${Math.max(0, Math.min(100, equipe.contribPct))}%`,
-                                    }}
-                                  />
-                                </span>
-                                <span className="w-10 shrink-0 text-right font-semibold">
-                                  {equipe.contribPct.toFixed(0)}%
-                                </span>
+                              <span className="inline-block cursor-help border-b border-dotted border-slate-300">
+                                Participadas
                               </span>
                             </TooltipTrigger>
                             <TooltipContent side="top">
-                              {equipe.exec} O.S. de {formatNumero(equipe.contribTotal, 1)} da meta
-                              mensal global do período.
+                              Quantidade de O.S. executadas pela equipe/unidade de equipe da qual o
+                              técnico participou no período.
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5 text-right">
-                      <span
-                        className={
-                          equipe.corretivas > 0
-                            ? "font-semibold text-red-500"
-                            : "text-muted-foreground"
-                        }
-                      >
-                        {equipe.corretivas}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* ── Ranking de técnicos ────────────────────────────── */}
-      <Card className="shadow-sm">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-semibold">Ranking de Técnicos</CardTitle>
-          <p className="text-[11px] text-slate-500">
-            Meta e % são individuais por colaborador. O.S. e HH são sumarizados pelas equipes em que
-            o colaborador participou no período.
-          </p>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          {rankingTecnicos.length === 0 ? (
-            <p className="py-6 text-center text-sm text-slate-400">
-              Nenhum técnico em equipe no período selecionado.
-            </p>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="text-[11px] uppercase text-muted-foreground">
-                <tr>
-                  <th className="px-2 py-1.5">#</th>
-                  <th className="px-2 py-1.5">Técnico</th>
-                  <th className="px-2 py-1.5">
-                    <TooltipProvider delayDuration={200}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="inline-block cursor-help border-b border-dotted border-slate-300">
-                            Participadas
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Quantidade de O.S. executadas pela equipe/unidade de equipe da qual o
-                          técnico participou no período.
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  </th>
-                  <th className="px-2 py-1.5 text-right">Dias trabalhados</th>
-                  <th className="px-2 py-1.5">
-                    <TooltipProvider delayDuration={200}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="inline-block cursor-help border-b border-dotted border-slate-300">
-                            HH trabalhado no período
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Soma do HH apontado pelas equipes em que o colaborador participou no
-                          período: as horas contabilizam para todos os integrantes da equipe.
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  </th>
-                  <th className="px-2 py-1.5 text-right">Meta</th>
-                  <th className="px-2 py-1.5">
-                    <TooltipProvider delayDuration={200}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="inline-block cursor-help border-b border-dotted border-slate-300">
-                            % da meta
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          O.S. sumarizadas das equipes em que o colaborador participou no período ÷
-                          a meta (individual ou quota proporcional da meta global).
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  return rankingTecnicos.map((tec, i) => (
-                    <tr
-                      key={tec.tecId}
-                      className="cursor-pointer border-t transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                      onClick={() =>
-                        abrirDrill(`O.S. do técnico ${tec.nome}`, (os) =>
-                          tec.osParticipadas.has(os.key),
-                        )
-                      }
-                    >
-                      <td className="px-2 py-1.5 text-muted-foreground">{i + 1}</td>
-                      <td className="max-w-[240px] px-2 py-1.5">
-                        <span className="flex items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: tec.cor }}
-                          />
-                          <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                            {tec.nome}
-                          </span>
-                        </span>
-                      </td>
-                      <td className="px-2 py-1.5 text-right font-semibold">{tec.participadas}</td>
-                      <td className="px-2 py-1.5 text-right text-muted-foreground">
-                        {tec.diasTrabalhados}
-                      </td>
-                      <td className="px-2 py-1.5">
+                      </th>
+                      <th className="px-2 py-1.5 text-right">Dias trabalhados</th>
+                      <th className="px-2 py-1.5">
                         <TooltipProvider delayDuration={200}>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <span className="flex cursor-help justify-end">
-                                <span className="w-12 shrink-0 text-right font-mono font-semibold text-slate-800 dark:text-slate-100">
-                                  {formatMinutos(tec.hhMin)}
-                                </span>
+                              <span className="inline-block cursor-help border-b border-dotted border-slate-300">
+                                HH trabalhado no período
                               </span>
                             </TooltipTrigger>
-                            <TooltipContent side="left">
+                            <TooltipContent side="top">
                               Soma do HH apontado pelas equipes em que o colaborador participou no
                               período: as horas contabilizam para todos os integrantes da equipe.
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
-                      </td>
-                      <td className="px-2 py-1.5 text-right">
-                        {tec.meta > 0 ? formatNumero(tec.meta, 1) : "—"}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <span className="flex items-center gap-2">
-                          <span className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                            <span
-                              className="block h-1.5 rounded-full"
-                              style={{
-                                width: `${Math.max(0, Math.min(100, tec.pct ?? 0))}%`,
-                                backgroundColor: corProgresso(tec.pct ?? 0),
-                              }}
-                            />
-                          </span>
-                          <span className="w-10 shrink-0 text-right font-semibold">
-                            {tec.pct !== null ? `${tec.pct.toFixed(0)}%` : "—"}
-                          </span>
-                        </span>
-                      </td>
+                      </th>
+                      <th className="px-2 py-1.5 text-right">Meta</th>
+                      <th className="px-2 py-1.5">
+                        <TooltipProvider delayDuration={200}>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-block cursor-help border-b border-dotted border-slate-300">
+                                % da meta
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                              O.S. sumarizadas das equipes em que o colaborador participou no
+                              período ÷ a meta (individual ou quota proporcional da meta global).
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      </th>
                     </tr>
-                  ));
-                })()}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody>
+                    {(() => {
+                      return rankingTecnicos.map((tec, i) => (
+                        <tr
+                          key={tec.tecId}
+                          className="cursor-pointer border-t transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                          onClick={() =>
+                            abrirDrill(`O.S. do técnico ${tec.nome}`, (os) =>
+                              tec.osParticipadas.has(os.key),
+                            )
+                          }
+                        >
+                          <td className="px-2 py-1.5 text-muted-foreground">{i + 1}</td>
+                          <td className="max-w-[240px] px-2 py-1.5">
+                            <span className="flex items-center gap-2">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: tec.cor }}
+                              />
+                              <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                                {tec.nome}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-semibold">
+                            {tec.participadas}
+                          </td>
+                          <td className="px-2 py-1.5 text-right text-muted-foreground">
+                            {tec.diasTrabalhados}
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <TooltipProvider delayDuration={200}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="flex cursor-help justify-end">
+                                    <span className="w-12 shrink-0 text-right font-mono font-semibold text-slate-800 dark:text-slate-100">
+                                      {formatMinutos(tec.hhMin)}
+                                    </span>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="left">
+                                  Soma do HH apontado pelas equipes em que o colaborador participou
+                                  no período: as horas contabilizam para todos os integrantes da
+                                  equipe.
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          </td>
+                          <td className="px-2 py-1.5 text-right">
+                            {tec.meta > 0 ? formatNumero(tec.meta, 1) : "—"}
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <span className="flex items-center gap-2">
+                              <span className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                                <span
+                                  className="block h-1.5 rounded-full"
+                                  style={{
+                                    width: `${Math.max(0, Math.min(100, tec.pct ?? 0))}%`,
+                                    backgroundColor: corProgresso(tec.pct ?? 0),
+                                  }}
+                                />
+                              </span>
+                              <span className="w-10 shrink-0 text-right font-semibold">
+                                {tec.pct !== null ? `${tec.pct.toFixed(0)}%` : "—"}
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
+                      ));
+                    })()}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* ── Destaques ──────────────────────────────────────── */}
+          {destaques && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Card className="shadow-sm border-amber-200 bg-amber-50">
+                <CardContent className="flex items-start gap-3 p-4">
+                  <Trophy className="mt-0.5 h-8 w-8 shrink-0 text-amber-600" />
+                  <div>
+                    <div className="text-xs font-semibold text-amber-800">
+                      Equipe mais produtiva
+                    </div>
+                    <div className="text-lg font-bold text-amber-700">
+                      {destaques.maisProdutiva.nome}
+                    </div>
+                    <div className="text-xs text-amber-600">
+                      {destaques.maisProdutiva.exec} OS executadas no período
+                      {destaques.maisProdutiva.contribPct !== null &&
+                        ` · ${destaques.maisProdutiva.contribPct.toFixed(0)}% da meta mensal global`}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card className="shadow-sm border-red-200 bg-red-50">
+                <CardContent className="flex items-start gap-3 p-4">
+                  <Flame className="mt-0.5 h-8 w-8 shrink-0 text-red-600" />
+                  <div>
+                    <div className="text-xs font-semibold text-red-800">
+                      Mais O.S. corretivas no período
+                    </div>
+                    <div className="text-lg font-bold text-red-700">
+                      {destaques.maisCorretivas.nome}
+                    </div>
+                    <div className="text-xs text-red-600">
+                      {destaques.maisCorretivas.corretivas} corretivas
+                      {limiteCorretivas > 0 &&
+                        ` · limite proporcional: ${formatNumero(limiteCorretivas, 2)}`}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
           )}
-        </CardContent>
-      </Card>
 
-      {/* ── Destaques ──────────────────────────────────────── */}
-      {destaques && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Card className="shadow-sm border-amber-200 bg-amber-50">
-            <CardContent className="flex items-start gap-3 p-4">
-              <Trophy className="mt-0.5 h-8 w-8 shrink-0 text-amber-600" />
-              <div>
-                <div className="text-xs font-semibold text-amber-800">Equipe mais produtiva</div>
-                <div className="text-lg font-bold text-amber-700">
-                  {destaques.maisProdutiva.nome}
-                </div>
-                <div className="text-xs text-amber-600">
-                  {destaques.maisProdutiva.exec} OS executadas no período
-                  {destaques.maisProdutiva.contribPct !== null &&
-                    ` · ${destaques.maisProdutiva.contribPct.toFixed(0)}% da meta mensal global`}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="shadow-sm border-red-200 bg-red-50">
-            <CardContent className="flex items-start gap-3 p-4">
-              <Flame className="mt-0.5 h-8 w-8 shrink-0 text-red-600" />
-              <div>
-                <div className="text-xs font-semibold text-red-800">
-                  Mais O.S. corretivas no período
-                </div>
-                <div className="text-lg font-bold text-red-700">
-                  {destaques.maisCorretivas.nome}
-                </div>
-                <div className="text-xs text-red-600">
-                  {destaques.maisCorretivas.corretivas} corretivas
-                  {limiteCorretivas > 0 &&
-                    ` · limite proporcional: ${formatNumero(limiteCorretivas, 2)}`}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+          {/* ── Barras: equipes e técnicos ─────────────────────── */}
+          <div className="grid gap-3 lg:grid-cols-2">
+            <Card className="shadow-sm">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-semibold">OS Executadas por Equipe</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ResponsiveContainer
+                  width="100%"
+                  height={Math.max(150, rankingEquipes.length * 35)}
+                >
+                  <BarChart
+                    data={rankingEquipes}
+                    layout="vertical"
+                    margin={{ left: 10, right: 30 }}
+                  >
+                    <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
+                    <YAxis
+                      type="category"
+                      dataKey="nome"
+                      width={130}
+                      tick={{ fontSize: 11 }}
+                      tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)}
+                    />
+                    <RechartsTooltip
+                      cursor={{ fill: "transparent" }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload?.length) return null;
+                        const d = payload[0].payload as LinhaEquipe;
+                        return (
+                          <div className="min-w-[200px] rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl dark:border-slate-600 dark:bg-slate-800">
+                            <div className="mb-1 font-bold text-slate-800 dark:text-slate-100">
+                              {d.nome}
+                            </div>
+                            <div className="space-y-0.5 text-slate-600 dark:text-slate-300">
+                              <div>
+                                <span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-500" />
+                                Executadas: <strong>{d.exec}</strong>
+                              </div>
+                              <div>
+                                <span className="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500" />
+                                Suspensas: <strong>{d.susp}</strong>
+                              </div>
+                              <div>
+                                <span className="mr-1 inline-block h-2 w-2 rounded-full bg-red-500" />
+                                Canceladas: <strong>{d.canc}</strong>
+                              </div>
+                              <div className="pt-1 text-slate-500">
+                                Corretivas: <strong>{d.corretivas}</strong>
+                              </div>
+                              <div className="text-slate-500">
+                                Contribuição à meta:{" "}
+                                <strong>
+                                  {d.contribPct !== null ? `${d.contribPct.toFixed(0)}%` : "—"}
+                                </strong>
+                              </div>
+                              <div className="text-slate-500">
+                                Técnicos: <strong>{d.tecnicos.length}</strong>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar dataKey="exec" radius={[0, 4, 4, 0]}>
+                      {rankingEquipes.map((equipe) => (
+                        <Cell
+                          key={equipe.chave}
+                          fill={getEquipeColor(equipe.chave).hex}
+                          cursor="pointer"
+                          onClick={() => setEquipeDetalhe(equipe)}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="exec"
+                        position="right"
+                        className="fill-slate-700 dark:fill-slate-200"
+                        fontSize={12}
+                      />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
+
+            <Card className="shadow-sm">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-semibold">OS Participadas por Técnico</CardTitle>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Considera apenas O.S. executadas pela equipe (ou união de equipes) do técnico.
+                </p>
+              </CardHeader>
+              <CardContent>
+                {rankingTecnicos.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-slate-400">
+                    Sem técnicos em equipe no período selecionado.
+                  </p>
+                ) : (
+                  <ResponsiveContainer
+                    width="100%"
+                    height={Math.max(150, rankingTecnicos.length * 35)}
+                  >
+                    <BarChart
+                      data={rankingTecnicos}
+                      layout="vertical"
+                      margin={{ left: 10, right: 40 }}
+                    >
+                      <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
+                      <YAxis
+                        type="category"
+                        dataKey="nome"
+                        width={150}
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v: string) => (v.length > 20 ? `${v.slice(0, 19)}…` : v)}
+                      />
+                      <RechartsTooltip
+                        cursor={{ fill: "transparent" }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const d = payload[0].payload as LinhaTecnico;
+                          return (
+                            <div className="min-w-[220px] rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl dark:border-slate-600 dark:bg-slate-800">
+                              <div className="mb-1 font-bold text-slate-800 dark:text-slate-100">
+                                {d.nome}
+                              </div>
+                              <div className="space-y-0.5 text-slate-600 dark:text-slate-300">
+                                <div>
+                                  O.S. participadas: <strong>{d.participadas}</strong>
+                                </div>
+                                <div>
+                                  Dias trabalhados: <strong>{d.diasTrabalhados}</strong>
+                                </div>
+                                <div>
+                                  HH das equipes: <strong>{formatMinutos(d.hhMin)}</strong>
+                                </div>
+                                <div>
+                                  Meta:{" "}
+                                  <strong>{d.meta > 0 ? formatNumero(d.meta, 1) : "—"}</strong>
+                                  {d.pct !== null && ` · ${d.pct.toFixed(0)}%`}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Bar dataKey="participadas" radius={[0, 4, 4, 0]}>
+                        {rankingTecnicos.map((r) => (
+                          <Cell key={r.tecId} fill={r.cor} />
+                        ))}
+                        <LabelList
+                          dataKey="participadas"
+                          position="right"
+                          className="fill-slate-700 dark:fill-slate-200"
+                          fontSize={12}
+                        />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </>
       )}
-
-      {/* ── Barras: equipes e técnicos ─────────────────────── */}
-      <div className="grid gap-3 lg:grid-cols-2">
-        <Card className="shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold">OS Executadas por Equipe</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={Math.max(150, rankingEquipes.length * 35)}>
-              <BarChart data={rankingEquipes} layout="vertical" margin={{ left: 10, right: 30 }}>
-                <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
-                <YAxis
-                  type="category"
-                  dataKey="nome"
-                  width={130}
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)}
-                />
-                <RechartsTooltip
-                  cursor={{ fill: "transparent" }}
-                  content={({ active, payload }) => {
-                    if (!active || !payload?.length) return null;
-                    const d = payload[0].payload as LinhaEquipe;
-                    return (
-                      <div className="min-w-[200px] rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl dark:border-slate-600 dark:bg-slate-800">
-                        <div className="mb-1 font-bold text-slate-800 dark:text-slate-100">
-                          {d.nome}
-                        </div>
-                        <div className="space-y-0.5 text-slate-600 dark:text-slate-300">
-                          <div>
-                            <span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-500" />
-                            Executadas: <strong>{d.exec}</strong>
-                          </div>
-                          <div>
-                            <span className="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500" />
-                            Suspensas: <strong>{d.susp}</strong>
-                          </div>
-                          <div>
-                            <span className="mr-1 inline-block h-2 w-2 rounded-full bg-red-500" />
-                            Canceladas: <strong>{d.canc}</strong>
-                          </div>
-                          <div className="pt-1 text-slate-500">
-                            Corretivas: <strong>{d.corretivas}</strong>
-                          </div>
-                          <div className="text-slate-500">
-                            Contribuição à meta:{" "}
-                            <strong>
-                              {d.contribPct !== null ? `${d.contribPct.toFixed(0)}%` : "—"}
-                            </strong>
-                          </div>
-                          <div className="text-slate-500">
-                            Técnicos: <strong>{d.tecnicos.length}</strong>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  }}
-                />
-                <Bar dataKey="exec" radius={[0, 4, 4, 0]}>
-                  {rankingEquipes.map((equipe) => (
-                    <Cell
-                      key={equipe.chave}
-                      fill={getEquipeColor(equipe.chave).hex}
-                      cursor="pointer"
-                      onClick={() => setEquipeDetalhe(equipe)}
-                    />
-                  ))}
-                  <LabelList
-                    dataKey="exec"
-                    position="right"
-                    className="fill-slate-700 dark:fill-slate-200"
-                    fontSize={12}
-                  />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-
-        <Card className="shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold">OS Participadas por Técnico</CardTitle>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Considera apenas O.S. executadas pela equipe (ou união de equipes) do técnico.
-            </p>
-          </CardHeader>
-          <CardContent>
-            {rankingTecnicos.length === 0 ? (
-              <p className="py-6 text-center text-sm text-slate-400">
-                Sem técnicos em equipe no período selecionado.
-              </p>
-            ) : (
-              <ResponsiveContainer width="100%" height={Math.max(150, rankingTecnicos.length * 35)}>
-                <BarChart data={rankingTecnicos} layout="vertical" margin={{ left: 10, right: 40 }}>
-                  <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
-                  <YAxis
-                    type="category"
-                    dataKey="nome"
-                    width={150}
-                    tick={{ fontSize: 11 }}
-                    tickFormatter={(v: string) => (v.length > 20 ? `${v.slice(0, 19)}…` : v)}
-                  />
-                  <RechartsTooltip
-                    cursor={{ fill: "transparent" }}
-                    content={({ active, payload }) => {
-                      if (!active || !payload?.length) return null;
-                      const d = payload[0].payload as LinhaTecnico;
-                      return (
-                        <div className="min-w-[220px] rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl dark:border-slate-600 dark:bg-slate-800">
-                          <div className="mb-1 font-bold text-slate-800 dark:text-slate-100">
-                            {d.nome}
-                          </div>
-                          <div className="space-y-0.5 text-slate-600 dark:text-slate-300">
-                            <div>
-                              O.S. participadas: <strong>{d.participadas}</strong>
-                            </div>
-                            <div>
-                              Dias trabalhados: <strong>{d.diasTrabalhados}</strong>
-                            </div>
-                            <div>
-                              HH das equipes: <strong>{formatMinutos(d.hhMin)}</strong>
-                            </div>
-                            <div>
-                              Meta: <strong>{d.meta > 0 ? formatNumero(d.meta, 1) : "—"}</strong>
-                              {d.pct !== null && ` · ${d.pct.toFixed(0)}%`}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    }}
-                  />
-                  <Bar dataKey="participadas" radius={[0, 4, 4, 0]}>
-                    {rankingTecnicos.map((r) => (
-                      <Cell key={r.tecId} fill={r.cor} />
-                    ))}
-                    <LabelList
-                      dataKey="participadas"
-                      position="right"
-                      className="fill-slate-700 dark:fill-slate-200"
-                      fontSize={12}
-                    />
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-      </div>
 
       {/* ── Composição por categoria ───────────────────────── */}
       {composicaoPorDia.length > 0 && (
