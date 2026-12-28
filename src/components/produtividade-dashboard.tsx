@@ -615,9 +615,9 @@ function agruparAtividades(
     if (!os.categoria) os.categoria = "Outros";
     os.datas.sort();
   }
-  // Só O.S. vinculadas a pelo menos uma equipe, ou desvinculadas de um ID
-  // (estas continuam contando no total do período).
-  return lista.filter((os) => os.equipes.length > 0 || os.desvinculada);
+  // No modo revisado, a O.S. sem equipe não entra no total diário/dashboard.
+  // Ela só pode aparecer em telas de exceção/edição de vínculo.
+  return lista.filter((os) => os.equipes.length > 0);
 }
 
 function calcularMetricas(osList: OsAgrupada[], tecnicoId?: number): Metricas {

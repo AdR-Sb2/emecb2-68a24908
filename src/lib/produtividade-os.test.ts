@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isOrdemServico, isOrdemServicoContabilizada } from "./produtividade-os";
+import {
+  contarOsConcluidasVinculadas,
+  isOrdemServico,
+  isOrdemServicoContabilizada,
+} from "./produtividade-os";
 
 describe("O.S. em field_atividades", () => {
   it("conta número inteiro positivo como O.S.", () => {
@@ -12,6 +16,25 @@ describe("O.S. em field_atividades", () => {
     expect(isOrdemServico("")).toBe(false);
     expect(isOrdemServico("abc")).toBe(false);
     expect(isOrdemServico(1.5)).toBe(false);
+  });
+
+  it("conta no dia somente O.S. concluídas vinculadas às equipes", () => {
+    const atividades = [
+      ...Array.from({ length: 17 }, (_, i) => ({
+        ordem_manutencao: 800000000 + i,
+        status: "concluído",
+        tipo_atividade: "SERVIÇOS",
+        equipe_id: i % 2 === 0 ? 975 : 976,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ordem_manutencao: 900400000 + i,
+        status: "concluído",
+        tipo_atividade: "SERVIÇOS",
+        equipe_id: null,
+      })),
+    ];
+
+    expect(contarOsConcluidasVinculadas(atividades, [975, 976])).toBe(17);
   });
 
   it("não considera IDs pequenos, administrativas, abastecimento ou ordens iniciadas por 39 como O.S.", () => {

@@ -94,7 +94,11 @@ import { DashboardComparacao, type DashboardActions } from "@/components/produti
 import { invalidarCacheProdutividade } from "@/lib/produtividade-cache";
 import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
 import { construirOperacoesEdicaoDia, chaveNotasColetor } from "@/lib/produtividade-edicao-equipes";
-import { isAtividadeAdministrativa, isOrdemServicoContabilizada } from "@/lib/produtividade-os";
+import {
+  contarOsConcluidasVinculadas,
+  isAtividadeAdministrativa,
+  isOrdemServicoContabilizada,
+} from "@/lib/produtividade-os";
 import { diaBloqueadoPorMesAdicionado } from "@/lib/produtividade-mes";
 import { ConfiguracoesDialog } from "@/components/produtividade-configuracoes";
 import { ProdutividadeAdicionarMes } from "@/components/produtividade-adicionar-mes";
@@ -637,11 +641,9 @@ function SummaryCards({
   const tecnicas = atividades.filter(
     (a) =>
       !isAtividadeAdministrativa(a.tipo_atividade) &&
-      // O.S. desvinculada de um ID continua contando no total do dia.
-      (a.id_recurso == null ||
-        (vinculoRevisado
-          ? a.equipe_id != null && equipesIds.has(a.equipe_id)
-          : tecnicosEmEquipe.has(a.id_recurso))),
+      (vinculoRevisado
+        ? a.equipe_id != null && equipesIds.has(a.equipe_id)
+        : tecnicosEmEquipe.has(a.id_recurso)),
   );
   const { exec, susp, canc } = dedupOS(tecnicas);
   const mediaOS = numEquipes > 0 ? (exec / numEquipes).toFixed(1) : "0";

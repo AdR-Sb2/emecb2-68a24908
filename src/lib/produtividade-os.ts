@@ -46,6 +46,33 @@ export function isOrdemServicoContabilizada(
  * Chave de deduplicação de uma atividade: pela O.S. quando ela existe,
  * senão pelo próprio id da atividade (atividades sem O.S. não se agrupam).
  */
+export function contarOsConcluidasVinculadas(
+  atividades: Array<{
+    ordem_manutencao?: number | null;
+    status?: string | null;
+    tipo_atividade?: string | null;
+    equipe_id?: number | null;
+  }>,
+  equipesIds: Iterable<number>,
+): number {
+  const idsEquipes = new Set([...equipesIds]);
+  const concluidas = new Set<string>();
+
+  for (const atividade of atividades) {
+    if (!isOrdemServicoContabilizada(atividade.ordem_manutencao, atividade.tipo_atividade)) {
+      continue;
+    }
+    if (!atividade.equipe_id || !idsEquipes.has(atividade.equipe_id)) continue;
+
+    const status = (atividade.status || "").trim().toLocaleLowerCase("pt-BR");
+    if (status !== "concluido" && status !== "concluído") continue;
+
+    concluidas.add(`om:${atividade.ordem_manutencao}`);
+  }
+
+  return concluidas.size;
+}
+
 export function chaveDaAtividade(
   atividade: { id_atividade?: number | null; ordem_manutencao?: number | null },
   fallbackId: number | string,
