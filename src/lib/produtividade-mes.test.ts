@@ -18,8 +18,8 @@ describe("prepararMesAdicionado", () => {
   it("remove O.S. repetidas com a mesma data e tipo", () => {
     const previa = prepararMesAdicionado(
       [
-        { "Ordem de Manutenção": 12345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
-        { "Ordem de Manutenção": 12345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90012345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90012345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
       ],
       "2026-08",
     );
@@ -33,28 +33,28 @@ describe("prepararMesAdicionado", () => {
   it("exclui da prévia uma O.S. com datas ou tipos conflitantes e informa as linhas", () => {
     const previa = prepararMesAdicionado(
       [
-        { "Ordem de Manutenção": 12345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
-        { "Ordem de Manutenção": 12345, Data: "02/08/2026", "Tipo de Atividade": "Serviços" },
-        { "Ordem de Manutenção": 23456, Data: "03/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90012345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90012345, Data: "02/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90023456, Data: "03/08/2026", "Tipo de Atividade": "Serviços" },
         {
-          "Ordem de Manutenção": 23456,
+          "Ordem de Manutenção": 90023456,
           Data: "03/08/2026",
           "Tipo de Atividade": "Manutenção corretiva emergencial",
         },
-        { "Ordem de Manutenção": 67890, Data: "04/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90067890, Data: "04/08/2026", "Tipo de Atividade": "Serviços" },
       ],
       "2026-08",
     );
 
-    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([67890]);
+    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([90067890]);
     expect(previa.conflitos).toEqual([
       {
-        ordem: 12345,
+        ordem: 90012345,
         linhas: [2, 3],
         valores: ["2026-08-01 · Serviços", "2026-08-02 · Serviços"],
       },
       {
-        ordem: 23456,
+        ordem: 90023456,
         linhas: [4, 5],
         valores: ["2026-08-03 · Serviços", "2026-08-03 · Manutenção corretiva emergencial"],
       },
@@ -65,19 +65,54 @@ describe("prepararMesAdicionado", () => {
     const previa = prepararMesAdicionado(
       [
         { "Ordem de Manutenção": 39123456, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
-        { "Ordem de Manutenção": 12345, Data: "02/08/2026", "Tipo de Atividade": "DDS" },
+        { "Ordem de Manutenção": 90012345, Data: "02/08/2026", "Tipo de Atividade": "DDS" },
         {
-          "Ordem de Manutenção": 67890,
+          "Ordem de Manutenção": 90067890,
           Data: "03/08/2026",
           "Tipo de Atividade": "ABASTECIMENTO DE VEÍCULO",
         },
-        { "Ordem de Manutenção": 11111, Data: "04/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90011111, Data: "04/08/2026", "Tipo de Atividade": "Serviços" },
       ],
       "2026-08",
     );
 
-    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([11111]);
+    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([90011111]);
     expect(previa.erros).toHaveLength(3);
+  });
+
+  it("não transforma nome de usuário ou texto misto em número de O.S.", () => {
+    const previa = prepararMesAdicionado(
+      [
+        {
+          "Ordem de Manutenção": "Leonardo Gomes 1407",
+          Data: "22/08/2026",
+          "Tipo de Atividade": "SERVIÇOS",
+          Status: "concluído",
+        },
+      ],
+      "2026-08",
+    );
+
+    expect(previa.itens).toHaveLength(0);
+    expect(previa.erros).toHaveLength(1);
+    expect(previa.erros[0].motivo).toContain("O.S. ausente ou inválida");
+  });
+
+  it("não aceita um ID pequeno isolado como número de O.S.", () => {
+    const previa = prepararMesAdicionado(
+      [
+        {
+          "Ordem de Manutenção": 1407,
+          Data: "22/08/2026",
+          "Tipo de Atividade": "SERVIÇOS",
+          Status: "concluído",
+        },
+      ],
+      "2026-08",
+    );
+
+    expect(previa.itens).toHaveLength(0);
+    expect(previa.erros).toHaveLength(1);
   });
 
   it("não contabiliza linha com status pendente", () => {
@@ -107,7 +142,7 @@ describe("prepararMesAdicionado", () => {
     const previa = prepararMesAdicionado(
       [
         { Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
-        { "Ordem de Manutenção": 12345, Data: "01/09/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90012345, Data: "01/09/2026", "Tipo de Atividade": "Serviços" },
       ],
       "2026-08",
     );

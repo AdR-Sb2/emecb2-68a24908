@@ -83,13 +83,12 @@ function dataIso(valor: unknown): string | null {
 
 function ordemValida(valor: unknown): number | null {
   if (typeof valor === "number") {
-    return Number.isSafeInteger(valor) && valor > 0 ? valor : null;
+    return Number.isSafeInteger(valor) && valor >= 100000 ? valor : null;
   }
   const texto = String(valor ?? "").trim();
-  if (!texto) return null;
-  const digitos = texto.replace(/\D/g, "");
-  const ordem = Number(digitos);
-  return Number.isSafeInteger(ordem) && ordem > 0 ? ordem : null;
+  if (!/^\d+$/.test(texto)) return null;
+  const ordem = Number(texto);
+  return Number.isSafeInteger(ordem) && ordem >= 100000 ? ordem : null;
 }
 
 export function statusAtividadeExecutada(status: unknown): boolean {

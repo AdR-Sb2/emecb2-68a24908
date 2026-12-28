@@ -172,7 +172,7 @@ BEGIN
       status TEXT,
       tipo_atividade TEXT
     )
-    WHERE i.ordem_manutencao IS NULL OR i.ordem_manutencao <= 0
+    WHERE i.ordem_manutencao IS NULL OR i.ordem_manutencao < 100000
        OR i.data_execucao IS NULL
        OR i.data_execucao < v_inicio
        OR i.data_execucao >= (v_inicio + INTERVAL '1 month')::date
