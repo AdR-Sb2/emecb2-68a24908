@@ -98,6 +98,25 @@ describe("prepararMesAdicionado", () => {
     expect(previa.erros[0].motivo).toContain("O.S. ausente ou inválida");
   });
 
+  it("exclui o ID do Leonardo quando ele é recurso conhecido", () => {
+    const previa = prepararMesAdicionado(
+      [
+        {
+          "Ordem de Manutenção": 2468,
+          Data: "22/08/2026",
+          "Tipo de Atividade": "SERVIÇOS",
+          Status: "concluído",
+        },
+      ],
+      "2026-08",
+      [2468],
+    );
+
+    expect(previa.itens).toHaveLength(0);
+    expect(previa.erros).toHaveLength(1);
+    expect(previa.erros[0].motivo).toContain("usuário/recurso");
+  });
+
   it("não aceita um ID pequeno isolado como número de O.S.", () => {
     const previa = prepararMesAdicionado(
       [

@@ -83,12 +83,12 @@ function dataIso(valor: unknown): string | null {
 
 function ordemValida(valor: unknown): number | null {
   if (typeof valor === "number") {
-    return Number.isSafeInteger(valor) && valor >= 100000 ? valor : null;
+    return Number.isSafeInteger(valor) && valor > 0 ? valor : null;
   }
   const texto = String(valor ?? "").trim();
   if (!/^\d+$/.test(texto)) return null;
   const ordem = Number(texto);
-  return Number.isSafeInteger(ordem) && ordem >= 100000 ? ordem : null;
+  return Number.isSafeInteger(ordem) && ordem > 0 ? ordem : null;
 }
 
 export function statusAtividadeExecutada(status: unknown): boolean {
@@ -115,8 +115,12 @@ function chaveConteudo(item: OsMesAdicionado): string {
 export function prepararMesAdicionado(
   rows: Record<string, unknown>[],
   mes: string,
+  idsRecursosExcluidos: Iterable<number> = [],
 ): PreviaMesAdicionado {
   const erros: ErroLinhaMes[] = [];
+  const recursosExcluidos = new Set(
+    [...idsRecursosExcluidos].map((id) => Number(id)).filter((id) => Number.isSafeInteger(id)),
+  );
   const agrupados = new Map<number, Array<{ item: OsMesAdicionado; linha: number }>>();
 
   rows.forEach((row, index) => {
@@ -146,6 +150,9 @@ export function prepararMesAdicionado(
     if (!tipo) motivos.push("tipo de serviço ausente");
     // Status não decide se a O.S. existe. A contagem usa exclusivamente a
     // Ordem de Manutenção vinculada no arquivo mensal.
+    if (ordem !== null && recursosExcluidos.has(ordem)) {
+      motivos.push("número corresponde ao ID de um usuário/recurso, não a uma O.S.");
+    }
     if (ordem !== null && !isOrdemServicoContabilizada(ordem, tipo)) {
       motivos.push("linha não é uma O.S. contabilizada");
     }

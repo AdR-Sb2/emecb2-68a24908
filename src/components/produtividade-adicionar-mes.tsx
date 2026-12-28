@@ -71,6 +71,7 @@ export function ProdutividadeAdicionarMes({
   const [excluindo, setExcluindo] = useState<ImportacaoMes | null>(null);
   const [confirmarExclusao, setConfirmarExclusao] = useState(false);
   const [confirmouOmissoes, setConfirmouOmissoes] = useState(false);
+  const [idsRecursosExcluidos, setIdsRecursosExcluidos] = useState<Set<number>>(new Set());
 
   const totalOmissoes = (previa?.conflitos.length || 0) + (previa?.erros.length || 0);
   const totaisPorTipo = useMemo(() => {
@@ -102,13 +103,27 @@ export function ProdutividadeAdicionarMes({
   }, []);
 
   useEffect(() => {
-    if (open) void carregarImports();
+    if (!open) return;
+    void carregarImports();
+    void supabase
+      .from("field_recursos")
+      .select("id_recurso")
+      .then(({ data, error: recursosError }) => {
+        if (recursosError) return;
+        setIdsRecursosExcluidos(
+          new Set((data || []).map((item) => Number(item.id_recurso)).filter(Number.isFinite)),
+        );
+      });
   }, [open, carregarImports]);
 
   useEffect(() => {
-    setPrevia(linhasArquivo.length > 0 && mes ? prepararMesAdicionado(linhasArquivo, mes) : null);
+    setPrevia(
+      linhasArquivo.length > 0 && mes
+        ? prepararMesAdicionado(linhasArquivo, mes, idsRecursosExcluidos)
+        : null,
+    );
     setConfirmouOmissoes(false);
-  }, [linhasArquivo, mes]);
+  }, [linhasArquivo, mes, idsRecursosExcluidos]);
 
   const handleFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const arquivo = event.target.files?.[0];

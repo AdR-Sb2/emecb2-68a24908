@@ -89,7 +89,7 @@ import { baixadaShortLabel, type Baixada, type SelecaoBaixada } from "@/lib/baix
 import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
 import { isOrdemServicoContabilizada } from "@/lib/produtividade-os";
 import { supabase } from "@/lib/supabase";
-import { statusAtividadeExecutada, type OsMesAdicionado } from "@/lib/produtividade-mes";
+import type { OsMesAdicionado } from "@/lib/produtividade-mes";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
@@ -1071,7 +1071,8 @@ export function DashboardComparacao({
         .filter(
           (item) =>
             datasPeriodoSet.has(item.data_execucao) &&
-            isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade),
+            isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade) &&
+            !recursosList.some((recurso) => recurso.id_recurso === item.ordem_manutencao),
         )
         .map(transformarOsMes),
     [osMesesAdicionados, datasPeriodoSet],
@@ -1197,7 +1198,8 @@ export function DashboardComparacao({
       .filter(
         (item) =>
           datasRefSet.has(item.data_execucao) &&
-          isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade),
+          isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade) &&
+          !recursosList.some((recurso) => recurso.id_recurso === item.ordem_manutencao),
       )
       .map(transformarOsMes);
     return [...osDiariasRef, ...osMesesRef];
