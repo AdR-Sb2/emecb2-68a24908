@@ -177,10 +177,6 @@ BEGIN
        OR i.data_execucao < v_inicio
        OR i.data_execucao >= (v_inicio + INTERVAL '1 month')::date
        OR NULLIF(BTRIM(i.tipo_atividade), '') IS NULL
-       OR (NULLIF(BTRIM(i.status), '') IS NOT NULL AND UPPER(BTRIM(i.status)) NOT IN (
-         'CONCLUIDO', 'CONCLUÍDO', 'ENCERRADA', 'ENCERRADA TECNICA', 'ENCERRADA TÉCNICA',
-         'FINALIZADA', 'EXECUTADA', 'REALIZADA'
-       ))
        OR i.ordem_manutencao::text LIKE '39%'
        OR UPPER(BTRIM(i.tipo_atividade)) IN (
          'DDS', 'ALMOÇO', 'ALMOCO', 'RETORNO PARA BASE',

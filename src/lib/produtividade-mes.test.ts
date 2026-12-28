@@ -115,7 +115,7 @@ describe("prepararMesAdicionado", () => {
     expect(previa.erros).toHaveLength(1);
   });
 
-  it("não contabiliza linha com status pendente", () => {
+  it("contabiliza O.S. vinculadas independentemente do texto de status", () => {
     const previa = prepararMesAdicionado(
       [
         {
@@ -134,8 +134,8 @@ describe("prepararMesAdicionado", () => {
       "2026-08",
     );
 
-    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([900243944]);
-    expect(previa.erros).toHaveLength(1);
+    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([900243943, 900243944]);
+    expect(previa.erros).toHaveLength(0);
   });
 
   it("lista linhas com dados ausentes ou pertencentes a outro mês", () => {

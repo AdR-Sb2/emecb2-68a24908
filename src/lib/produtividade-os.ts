@@ -23,8 +23,8 @@ export const ATIVIDADES_ADMINISTRATIVAS = [
  * número finito, inteiro e maior que zero.
  */
 export function isOrdemServico(ordem: unknown): boolean {
-  const numero = typeof ordem === "number" ? ordem : Number(ordem);
-  return Number.isFinite(numero) && Number.isInteger(numero) && numero > 0;
+  const numero = typeof ordem === "number" ? ordem : Number(String(ordem ?? "").trim());
+  return Number.isFinite(numero) && Number.isInteger(numero) && numero >= 100000;
 }
 
 export function isAtividadeAdministrativa(tipo: string | null | undefined): boolean {

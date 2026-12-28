@@ -14,11 +14,12 @@ describe("O.S. em field_atividades", () => {
     expect(isOrdemServico(1.5)).toBe(false);
   });
 
-  it("não considera administrativas, abastecimento ou ordens iniciadas por 39 como O.S.", () => {
+  it("não considera IDs pequenos, administrativas, abastecimento ou ordens iniciadas por 39 como O.S.", () => {
     expect(isOrdemServicoContabilizada(123456, "MANUTENÇÃO CORRETIVA EMERGENCIAL")).toBe(true);
     expect(isOrdemServicoContabilizada(39123456, "MANUTENÇÃO CORRETIVA EMERGENCIAL")).toBe(false);
     expect(isOrdemServicoContabilizada(123456, "ABASTECIMENTO DE VEÍCULO")).toBe(false);
     expect(isOrdemServicoContabilizada(123456, "DDS")).toBe(false);
     expect(isOrdemServicoContabilizada(0, "MANUTENÇÃO CORRETIVA EMERGENCIAL")).toBe(false);
+    expect(isOrdemServicoContabilizada(1407, "SERVIÇOS")).toBe(false);
   });
 });

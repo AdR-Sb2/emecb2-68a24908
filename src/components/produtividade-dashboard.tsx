@@ -299,8 +299,9 @@ function isAtividadeAdministrativa(tipo: string | null | undefined): boolean {
   return false;
 }
 
-function chaveOs(a: FieldAtividade): string {
-  return a.ordem_manutencao ? `om:${a.ordem_manutencao}` : `at:${a.id_atividade}`;
+function chaveOs(a: FieldAtividade): string | null {
+  if (!isOrdemServicoContabilizada(a.ordem_manutencao, a.tipo_atividade)) return null;
+  return `om:${a.ordem_manutencao}`;
 }
 
 function formatDataBR(d: string): string {
@@ -497,8 +498,8 @@ function agruparAtividades(
   }
 
   for (const a of atividades) {
-    if (!isOrdemServicoContabilizada(a.ordem_manutencao, a.tipo_atividade)) continue;
     const key = chaveOs(a);
+    if (!key) continue;
     let os = mapa.get(key);
     if (!os) {
       os = {
@@ -1070,8 +1071,7 @@ export function DashboardComparacao({
         .filter(
           (item) =>
             datasPeriodoSet.has(item.data_execucao) &&
-            isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade) &&
-            statusAtividadeExecutada(item.status),
+            isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade),
         )
         .map(transformarOsMes),
     [osMesesAdicionados, datasPeriodoSet],
@@ -1197,8 +1197,7 @@ export function DashboardComparacao({
       .filter(
         (item) =>
           datasRefSet.has(item.data_execucao) &&
-          isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade) &&
-          statusAtividadeExecutada(item.status),
+          isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade),
       )
       .map(transformarOsMes);
     return [...osDiariasRef, ...osMesesRef];

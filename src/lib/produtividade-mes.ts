@@ -144,9 +144,8 @@ export function prepararMesAdicionado(
     if (!data) motivos.push("data de execução ausente ou inválida");
     else if (data.slice(0, 7) !== mes) motivos.push(`data fora do mês selecionado (${mes})`);
     if (!tipo) motivos.push("tipo de serviço ausente");
-    if (!statusAtividadeExecutada(status)) {
-      motivos.push(`status não executado (${status || "não informado"})`);
-    }
+    // Status não decide se a O.S. existe. A contagem usa exclusivamente a
+    // Ordem de Manutenção vinculada no arquivo mensal.
     if (ordem !== null && !isOrdemServicoContabilizada(ordem, tipo)) {
       motivos.push("linha não é uma O.S. contabilizada");
     }
