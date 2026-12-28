@@ -1,6 +1,9 @@
+import { isOrdemServicoContabilizada } from "./produtividade-os";
+
 export type OsMesAdicionado = {
   ordem_manutencao: number;
   data_execucao: string;
+  status: string;
   tipo_atividade: string;
   texto_breve: string;
   planta: string;
@@ -89,6 +92,23 @@ function ordemValida(valor: unknown): number | null {
   return Number.isSafeInteger(ordem) && ordem > 0 ? ordem : null;
 }
 
+export function statusAtividadeExecutada(status: unknown): boolean {
+  if (status == null || String(status).trim() === "") return true;
+  const normalizado = String(status)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleUpperCase("pt-BR")
+    .trim();
+  return [
+    "CONCLUIDO",
+    "ENCERRADA",
+    "ENCERRADA TECNICA",
+    "FINALIZADA",
+    "EXECUTADA",
+    "REALIZADA",
+  ].includes(normalizado);
+}
+
 function chaveConteudo(item: OsMesAdicionado): string {
   return `${item.data_execucao}|${item.tipo_atividade.trim().toLocaleUpperCase("pt-BR")}`;
 }
@@ -111,11 +131,26 @@ export function prepararMesAdicionado(
     const tipo = String(
       campo(row, ["Tipo de Atividade", "Tipo de Serviço", "Tipo de Servico", "tipo_atividade"]),
     ).trim();
+    const status = String(
+      campo(row, [
+        "Status da Atividade",
+        "Status",
+        "status",
+        "Status do Sistema",
+        "Status Sistema",
+      ]),
+    ).trim();
     const motivos: string[] = [];
     if (ordem === null) motivos.push("O.S. ausente ou inválida");
     if (!data) motivos.push("data de execução ausente ou inválida");
     else if (data.slice(0, 7) !== mes) motivos.push(`data fora do mês selecionado (${mes})`);
     if (!tipo) motivos.push("tipo de serviço ausente");
+    if (!statusAtividadeExecutada(status)) {
+      motivos.push(`status não executado (${status || "não informado"})`);
+    }
+    if (ordem !== null && !isOrdemServicoContabilizada(ordem, tipo)) {
+      motivos.push("linha não é uma O.S. contabilizada");
+    }
     if (motivos.length > 0) {
       erros.push({ linha, ...(ordem !== null ? { ordem } : {}), motivo: motivos.join("; ") });
       return;
@@ -124,6 +159,7 @@ export function prepararMesAdicionado(
     const item: OsMesAdicionado = {
       ordem_manutencao: ordem!,
       data_execucao: data!,
+      status,
       tipo_atividade: tipo,
       texto_breve: String(campo(row, ["Texto Breve", "TEXTO BREVE", "texto_breve"])).trim(),
       planta: String(campo(row, ["Planta", "PLANTA", "planta"])).trim(),

@@ -23,11 +23,15 @@ CREATE TABLE IF NOT EXISTS public.field_produtividade_mes_os (
   importacao_id BIGINT NOT NULL REFERENCES public.field_produtividade_meses(id) ON DELETE CASCADE,
   ordem_manutencao BIGINT NOT NULL CHECK (ordem_manutencao > 0),
   data_execucao DATE NOT NULL,
+  status TEXT NOT NULL DEFAULT '',
   tipo_atividade TEXT NOT NULL,
   texto_breve TEXT NOT NULL DEFAULT '',
   planta TEXT NOT NULL DEFAULT '',
   CONSTRAINT field_produtividade_mes_os_importacao_ordem_key UNIQUE (importacao_id, ordem_manutencao)
 );
+
+ALTER TABLE public.field_produtividade_mes_os
+  ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_field_produtividade_mes_os_data
   ON public.field_produtividade_mes_os (data_execucao, importacao_id);
@@ -165,6 +169,7 @@ BEGIN
     FROM jsonb_to_recordset(p_itens) AS i(
       ordem_manutencao BIGINT,
       data_execucao DATE,
+      status TEXT,
       tipo_atividade TEXT
     )
     WHERE i.ordem_manutencao IS NULL OR i.ordem_manutencao <= 0
@@ -172,6 +177,22 @@ BEGIN
        OR i.data_execucao < v_inicio
        OR i.data_execucao >= (v_inicio + INTERVAL '1 month')::date
        OR NULLIF(BTRIM(i.tipo_atividade), '') IS NULL
+       OR (NULLIF(BTRIM(i.status), '') IS NOT NULL AND UPPER(BTRIM(i.status)) NOT IN (
+         'CONCLUIDO', 'CONCLUÍDO', 'ENCERRADA', 'ENCERRADA TECNICA', 'ENCERRADA TÉCNICA',
+         'FINALIZADA', 'EXECUTADA', 'REALIZADA'
+       ))
+       OR i.ordem_manutencao::text LIKE '39%'
+       OR UPPER(BTRIM(i.tipo_atividade)) IN (
+         'DDS', 'ALMOÇO', 'ALMOCO', 'RETORNO PARA BASE',
+         'MONTAR EQUIPE', 'SEPARAR MATERIAL / FERRAMENTA',
+         'SEPARAR MATERIAL / FERRAMENTAS', 'FEEDBACK',
+         'PROBLEMAS COM VEÍCULO', 'PROBLEMAS COM VEICULO',
+         'REUNIÃO', 'REUNIÕES', 'REUNIAO', 'TREINAMENTO',
+         'ABASTECIMENTO', 'ABASTECIMENTO DE VEÍCULO',
+         'ABASTECIMENTO DE COMBUSTÍVEL', 'ABASTECIMENTO DE VEICULO',
+         'REABASTECIMENTO'
+       )
+       OR UPPER(BTRIM(i.tipo_atividade)) LIKE 'ABASTECIMENTO%'
   ) THEN
     RAISE EXCEPTION 'A lista contém O.S. inválida para o mês informado.' USING ERRCODE = 'check_violation';
   END IF;
@@ -187,13 +208,14 @@ BEGIN
   ) RETURNING id INTO v_id;
 
   INSERT INTO public.field_produtividade_mes_os (
-    importacao_id, ordem_manutencao, data_execucao, tipo_atividade, texto_breve, planta
+    importacao_id, ordem_manutencao, data_execucao, status, tipo_atividade, texto_breve, planta
   )
-  SELECT v_id, i.ordem_manutencao, i.data_execucao, i.tipo_atividade,
+  SELECT v_id, i.ordem_manutencao, i.data_execucao, COALESCE(i.status, ''), i.tipo_atividade,
          COALESCE(i.texto_breve, ''), COALESCE(i.planta, '')
   FROM jsonb_to_recordset(p_itens) AS i(
     ordem_manutencao BIGINT,
     data_execucao DATE,
+    status TEXT,
     tipo_atividade TEXT,
     texto_breve TEXT,
     planta TEXT

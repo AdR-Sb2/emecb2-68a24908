@@ -87,8 +87,9 @@ import {
 } from "@/lib/produtividade-config";
 import { baixadaShortLabel, type Baixada, type SelecaoBaixada } from "@/lib/baixada";
 import { atividadePertenceEquipe } from "@/lib/produtividade-vinculos";
+import { isOrdemServicoContabilizada } from "@/lib/produtividade-os";
 import { supabase } from "@/lib/supabase";
-import type { OsMesAdicionado } from "@/lib/produtividade-mes";
+import { statusAtividadeExecutada, type OsMesAdicionado } from "@/lib/produtividade-mes";
 
 // ─── Tipos ────────────────────────────────────────────────────
 
@@ -403,7 +404,22 @@ function transformarOsMes(item: OsMesAdicionadoDashboard): OsAgrupada {
   return {
     key: `mes:${item.importacao_id}:${item.ordem_manutencao}`,
     om: item.ordem_manutencao,
-    concluida: true,
+    concluida:
+      !item.status ||
+      [
+        "CONCLUIDO",
+        "ENCERRADA",
+        "ENCERRADA TECNICA",
+        "FINALIZADA",
+        "EXECUTADA",
+        "REALIZADA",
+      ].includes(
+        item.status
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLocaleUpperCase("pt-BR")
+          .trim(),
+      ),
     suspensa: false,
     cancelada: false,
     hh: 0,
@@ -481,7 +497,7 @@ function agruparAtividades(
   }
 
   for (const a of atividades) {
-    if (isAtividadeAdministrativa(a.tipo_atividade)) continue;
+    if (!isOrdemServicoContabilizada(a.ordem_manutencao, a.tipo_atividade)) continue;
     const key = chaveOs(a);
     let os = mapa.get(key);
     if (!os) {
@@ -797,7 +813,7 @@ export function DashboardComparacao({
           const { data, error } = await supabase
             .from("field_produtividade_mes_os")
             .select(
-              "id,importacao_id,ordem_manutencao,data_execucao,tipo_atividade,texto_breve,planta",
+              "id,importacao_id,ordem_manutencao,data_execucao,status,tipo_atividade,texto_breve,planta",
             )
             .in("importacao_id", importacaoIds)
             .gte("data_execucao", inicioHistorico)
@@ -811,6 +827,7 @@ export function DashboardComparacao({
             importacao_id: number;
             ordem_manutencao: number;
             data_execucao: string;
+            status: string;
             tipo_atividade: string;
             texto_breve: string;
             planta: string;
@@ -821,6 +838,7 @@ export function DashboardComparacao({
               importacao_id: Number(item.importacao_id),
               ordem_manutencao: Number(item.ordem_manutencao),
               data_execucao: item.data_execucao,
+              status: item.status || "",
               tipo_atividade: item.tipo_atividade,
               texto_breve: item.texto_breve || "",
               planta: item.planta || "",
@@ -1049,7 +1067,12 @@ export function DashboardComparacao({
   const osMesesPeriodo = useMemo(
     () =>
       osMesesAdicionados
-        .filter((item) => datasPeriodoSet.has(item.data_execucao))
+        .filter(
+          (item) =>
+            datasPeriodoSet.has(item.data_execucao) &&
+            isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade) &&
+            statusAtividadeExecutada(item.status),
+        )
         .map(transformarOsMes),
     [osMesesAdicionados, datasPeriodoSet],
   );
@@ -1171,7 +1194,12 @@ export function DashboardComparacao({
       aliases.integrantes,
     );
     const osMesesRef = osMesesAdicionados
-      .filter((item) => datasRefSet.has(item.data_execucao))
+      .filter(
+        (item) =>
+          datasRefSet.has(item.data_execucao) &&
+          isOrdemServicoContabilizada(item.ordem_manutencao, item.tipo_atividade) &&
+          statusAtividadeExecutada(item.status),
+      )
       .map(transformarOsMes);
     return [...osDiariasRef, ...osMesesRef];
   }, [
