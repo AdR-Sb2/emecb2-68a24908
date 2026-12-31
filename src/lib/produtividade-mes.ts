@@ -109,7 +109,13 @@ export function statusAtividadeExecutada(status: unknown): boolean {
 }
 
 function chaveConteudo(item: OsMesAdicionado): string {
-  return `${item.data_execucao}|${item.tipo_atividade.trim().toLocaleUpperCase("pt-BR")}`;
+  const tipoNormalizado = item.tipo_atividade
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleUpperCase("pt-BR");
+  return `${item.data_execucao}|${tipoNormalizado}`;
 }
 
 export function prepararMesAdicionado(
@@ -187,7 +193,6 @@ export function prepararMesAdicionado(
           ...new Set(grupo.map(({ item }) => `${item.data_execucao} · ${item.tipo_atividade}`)),
         ],
       });
-      continue;
     }
     itens.push(grupo[0].item);
     repetidasRemovidas += grupo.length - 1;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
-import { AlertTriangle, Loader2, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, Loader2, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -73,7 +73,7 @@ export function ProdutividadeAdicionarMes({
   const [confirmouOmissoes, setConfirmouOmissoes] = useState(false);
   const [idsRecursosExcluidos, setIdsRecursosExcluidos] = useState<Set<number>>(new Set());
 
-  const totalOmissoes = (previa?.conflitos.length || 0) + (previa?.erros.length || 0);
+  const totalErros = previa?.erros.length || 0;
   const totaisPorTipo = useMemo(() => {
     const totais = new Map<string, number>();
     for (const item of previa?.itens || []) {
@@ -81,6 +81,13 @@ export function ProdutividadeAdicionarMes({
       totais.set(categoria, (totais.get(categoria) || 0) + 1);
     }
     return [...totais.entries()].sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
+  }, [previa]);
+  const errosPorMotivo = useMemo(() => {
+    const totais = new Map<string, number>();
+    for (const item of previa?.erros || []) {
+      totais.set(item.motivo, (totais.get(item.motivo) || 0) + 1);
+    }
+    return [...totais.entries()].sort((a, b) => b[1] - a[1]);
   }, [previa]);
 
   const carregarImports = useCallback(async () => {
@@ -163,7 +170,7 @@ export function ProdutividadeAdicionarMes({
       toast.error("Não há O.S. válidas para adicionar neste mês.");
       return;
     }
-    if (totalOmissoes > 0 && !confirmouOmissoes) return;
+    if (totalErros > 0 && !confirmouOmissoes) return;
     setSalvando(true);
     setErro(null);
     try {
@@ -233,7 +240,7 @@ export function ProdutividadeAdicionarMes({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden">
+        <DialogContent className="flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-3xl flex-col overflow-hidden">
           <DialogHeader>
             <DialogTitle>Adicionar Mês</DialogTitle>
             <DialogDescription>
@@ -299,8 +306,8 @@ export function ProdutividadeAdicionarMes({
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <Resumo label="O.S. para adicionar" valor={previa.itens.length} />
                   <Resumo label="Repetidas removidas" valor={previa.repetidasRemovidas} />
-                  <Resumo label="O.S. em conflito" valor={previa.conflitos.length} />
-                  <Resumo label="Linhas com erro" valor={previa.erros.length} />
+                  <Resumo label="O.S. divergentes" valor={previa.conflitos.length} />
+                  <Resumo label="Linhas não incluídas" valor={previa.erros.length} />
                 </div>
                 <div>
                   <h4 className="mb-1 text-xs font-semibold">Total por tipo</h4>
@@ -317,49 +324,90 @@ export function ProdutividadeAdicionarMes({
                     <p className="text-xs text-muted-foreground">Nenhuma O.S. válida.</p>
                   )}
                 </div>
-                {totalOmissoes > 0 && (
-                  <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-                    <div className="flex items-center gap-2 font-semibold">
-                      <AlertTriangle className="h-4 w-4" />
-                      {totalOmissoes} item(ns) ficarão fora da importação.
+                {(totalErros > 0 || previa.conflitos.length > 0) && (
+                  <div className="space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-semibold">
+                          {previa.conflitos.length > 0
+                            ? `${previa.conflitos.length} O.S. têm dados diferentes entre linhas.`
+                            : "Há linhas que não serão incluídas."}
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                          {previa.conflitos.length > 0 &&
+                            "Essas O.S. serão incluídas usando a primeira ocorrência. "}
+                          {totalErros > 0 &&
+                            `${totalErros.toLocaleString("pt-BR")} linha(s) não serão incluídas.`}
+                        </p>
+                      </div>
                     </div>
-                    {previa.conflitos.length > 0 && (
-                      <div>
-                        <div className="font-semibold">O.S. em conflito</div>
-                        <ul className="max-h-24 list-inside list-disc overflow-auto">
-                          {previa.conflitos.map((conflito) => (
-                            <li key={conflito.ordem}>
-                              O.S. {conflito.ordem}, linhas {conflito.linhas.join(", ")}:{" "}
-                              {conflito.valores.join(" / ")}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {previa.conflitos.length > 0 && (
+                        <details className="group rounded border border-amber-200 bg-white/70">
+                          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-semibold">
+                            <span>O.S. divergentes</span>
+                            <span className="flex items-center gap-2">
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 tabular-nums">
+                                {previa.conflitos.length}
+                              </span>
+                              <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+                            </span>
+                          </summary>
+                          <ul className="space-y-1 border-t border-amber-200 px-3 py-2">
+                            {previa.conflitos.map((conflito) => (
+                              <li key={conflito.ordem}>
+                                O.S. {conflito.ordem}, linhas {conflito.linhas.join(", ")}:{" "}
+                                {conflito.valores.join(" / ")}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                      {previa.erros.length > 0 && (
+                        <details className="group rounded border border-amber-200 bg-white/70">
+                          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-semibold">
+                            <span>Linhas não incluídas</span>
+                            <span className="flex items-center gap-2">
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 tabular-nums">
+                                {previa.erros.length.toLocaleString("pt-BR")}
+                              </span>
+                              <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+                            </span>
+                          </summary>
+                          <div className="space-y-2 border-t border-amber-200 px-3 py-2">
+                            <ul className="space-y-1">
+                              {errosPorMotivo.map(([motivo, total]) => (
+                                <li key={motivo} className="flex justify-between gap-3">
+                                  <span>{motivo}</span>
+                                  <strong className="shrink-0 tabular-nums">{total}</strong>
+                                </li>
+                              ))}
+                            </ul>
+                            <ul className="space-y-1 border-t border-amber-200 pt-2">
+                              {previa.erros.map((item) => (
+                                <li key={`${item.linha}-${item.motivo}`}>
+                                  Linha {item.linha}
+                                  {item.ordem ? ` (O.S. ${item.ordem})` : ""}: {item.motivo}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                    {totalErros > 0 && (
+                      <label className="flex cursor-pointer items-start gap-2 border-t border-amber-200 pt-3">
+                        <Checkbox
+                          checked={confirmouOmissoes}
+                          onCheckedChange={(checked) => setConfirmouOmissoes(checked === true)}
+                        />
+                        <span>
+                          Entendi: adicionar {previa.itens.length} O.S. e deixar{" "}
+                          {previa.erros.length.toLocaleString("pt-BR")} linhas fora da importação.
+                        </span>
+                      </label>
                     )}
-                    {previa.erros.length > 0 && (
-                      <div>
-                        <div className="font-semibold">Linhas com erro</div>
-                        <ul className="max-h-24 list-inside list-disc overflow-auto">
-                          {previa.erros.map((item) => (
-                            <li key={`${item.linha}-${item.motivo}`}>
-                              Linha {item.linha}
-                              {item.ordem ? ` (O.S. ${item.ordem})` : ""}: {item.motivo}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <label className="flex cursor-pointer items-start gap-2 border-t border-amber-200 pt-2">
-                      <Checkbox
-                        checked={confirmouOmissoes}
-                        onCheckedChange={(checked) => setConfirmouOmissoes(checked === true)}
-                      />
-                      <span>
-                        Confirmo adicionar {previa.itens.length} O.S. e deixar{" "}
-                        {previa.conflitos.length} O.S. em conflito e {previa.erros.length} linhas
-                        com erro de fora.
-                      </span>
-                    </label>
                   </div>
                 )}
               </section>
@@ -413,7 +461,7 @@ export function ProdutividadeAdicionarMes({
                 !previa.itens.length ||
                 (baixada !== 1 && baixada !== 2) ||
                 salvando ||
-                (totalOmissoes > 0 && !confirmouOmissoes)
+                (totalErros > 0 && !confirmouOmissoes)
               }
               onClick={adicionarMes}
               className="bg-[#0b3a73] hover:bg-[#002d74]"

@@ -30,7 +30,7 @@ describe("prepararMesAdicionado", () => {
     expect(previa.erros).toHaveLength(0);
   });
 
-  it("exclui da prévia uma O.S. com datas ou tipos conflitantes e informa as linhas", () => {
+  it("mantém uma ocorrência da O.S. com dados conflitantes e informa as linhas", () => {
     const previa = prepararMesAdicionado(
       [
         { "Ordem de Manutenção": 90012345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
@@ -46,7 +46,10 @@ describe("prepararMesAdicionado", () => {
       "2026-08",
     );
 
-    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([90067890]);
+    expect(previa.itens.map((item) => item.ordem_manutencao)).toEqual([
+      90012345, 90023456, 90067890,
+    ]);
+    expect(previa.repetidasRemovidas).toBe(2);
     expect(previa.conflitos).toEqual([
       {
         ordem: 90012345,
@@ -59,6 +62,20 @@ describe("prepararMesAdicionado", () => {
         valores: ["2026-08-03 · Serviços", "2026-08-03 · Manutenção corretiva emergencial"],
       },
     ]);
+  });
+
+  it("trata diferenças de acento, caixa e espaços no tipo como repetição", () => {
+    const previa = prepararMesAdicionado(
+      [
+        { "Ordem de Manutenção": 90012345, Data: "01/08/2026", "Tipo de Atividade": "Serviços" },
+        { "Ordem de Manutenção": 90012345, Data: "01/08/2026", "Tipo de Atividade": " SERVICOS " },
+      ],
+      "2026-08",
+    );
+
+    expect(previa.itens).toHaveLength(1);
+    expect(previa.repetidasRemovidas).toBe(1);
+    expect(previa.conflitos).toHaveLength(0);
   });
 
   it("não contabiliza ordens 39, administrativas ou abastecimento", () => {
